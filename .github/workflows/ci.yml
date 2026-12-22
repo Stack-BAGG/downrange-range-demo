@@ -1,0 +1,60 @@
+name: Web Bundle Integrity
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate-public:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate wrangler.jsonc, CSP hygiene, and Cloudflare 25 MiB bundle budget
+        run: |
+          python3 -c '
+          import json, re
+          from pathlib import Path
+
+          # Verify wrangler.jsonc points to ./public
+          wrangler_raw = Path("wrangler.jsonc").read_text()
+          wrangler_clean = re.sub(r"//.*", "", wrangler_raw)
+          wrangler = json.loads(wrangler_clean)
+          assert wrangler["assets"]["directory"] == "./public"
+
+          pub = Path("public")
+          required = [
+              "index.html",
+              "app.js",
+              "styles.css",
+              "404.html",
+              "_headers",
+              "Build/downrange.loader.js",
+              "Build/downrange.framework.js.unityweb",
+              "Build/downrange.data.unityweb",
+              "Build/downrange.wasm.unityweb",
+          ]
+          for rel in required:
+              p = pub / rel
+              assert p.is_file(), f"Missing {rel}"
+
+          # Ensure zero inline script or style blocks so strict CSP holds
+          html = (pub / "index.html").read_text()
+          assert "<script>" not in html and "<style>" not in html, "Inline script/style violates CSP"
+
+          headers = (pub / "_headers").read_text()
+          assert "wasm-unsafe-eval" in headers
+          assert "Strict-Transport-Security" in headers
+
+          # Enforce Cloudflare Workers Static Assets 25 MiB per-file cap
+          max_bytes = 25 * 1024 * 1024
+          total = 0
+          for p in pub.rglob("*"):
+              if p.is_file():
+                  sz = p.stat().st_size
+                  assert sz <= max_bytes, f"{p} exceeds 25 MiB limit ({sz})"
+                  total += sz
+
+          print(f"Validated public/ ({total / 1048576:.2f} MB total, all files <= 25 MiB, CSP clean).")
+          '

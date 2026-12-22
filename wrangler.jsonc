@@ -1,0 +1,12 @@
+// Cloudflare Workers static-assets config for range.stackbagg.com.
+// Only public/ is deployed; unity/ source project, scripts, and docs are never served.
+// Cloudflare serves public/ as-is and applies public/_headers.
+{
+  "name": "downrange-range-demo",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  },
+  "previews": {}
+}
