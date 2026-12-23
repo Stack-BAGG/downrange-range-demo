@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.2.0";
+  var BUILD_VER = "0.3.0";
   var UNITY_TARGET = "DownRangeSandbox";
 
   var canvas = document.getElementById("unity-canvas");
@@ -10,6 +10,7 @@
   var progressFill = document.getElementById("progress-fill");
   var errorBanner = document.getElementById("error-banner");
   var fullscreenBtn = document.getElementById("fullscreen-btn");
+  var soundBtn = document.getElementById("sound-btn");
 
   var btnFire = document.getElementById("btn-fire");
   var btnFire5 = document.getElementById("btn-fire5");
@@ -41,12 +42,166 @@
   var dockSections = Array.prototype.slice.call(document.querySelectorAll(".dock-section"));
 
   var unityInstance = null;
+  var lastImpactSeq = 0;
+  var soundEnabled = true;
+  var burstTimers = [];
+
   var state = {
     highHotAir: false,
     slowMo: false,
     suppressor: false,
-    muzzleBrake: false
+    muzzleBrake: false,
+    recoilNs: 5.0,
+    audioTag: "Standard"
   };
+
+  // ===== Procedural Web Audio Engine (zero external files, unlocks cleanly on iOS Safari tap) =====
+  var RangeAudio = (function () {
+    var ctx = null;
+    var noiseBuffer = null;
+
+    function ensureContext() {
+      var AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      if (!ctx) {
+        ctx = new AudioCtx();
+      }
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(function () {});
+      }
+      if (!noiseBuffer) {
+        var len = Math.floor(ctx.sampleRate * 0.65);
+        noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
+        var data = noiseBuffer.getChannelData(0);
+        for (var i = 0; i < len; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+      }
+      return ctx;
+    }
+
+    function playGunshot(recoilNs, suppressed, braked) {
+      if (!soundEnabled) return;
+      var c = ensureContext();
+      if (!c) return;
+
+      var now = c.currentTime;
+      // Scale punch gently by recoil impulse (0.22 LR ~0.6 N*s up to 12 ga ~15 N*s)
+      var intensity = Math.max(0.45, Math.min(1.25, 0.55 + (recoilNs || 5) * 0.055));
+      var masterVol = suppressed ? 0.24 * intensity : (braked ? 0.55 * intensity : 0.46 * intensity);
+
+      // 1. Sharp ballistic crack (band-passed noise burst)
+      var crackSrc = c.createBufferSource();
+      crackSrc.buffer = noiseBuffer;
+      var crackFilter = c.createBiquadFilter();
+      crackFilter.type = suppressed ? "bandpass" : "highpass";
+      crackFilter.frequency.setValueAtTime(suppressed ? 1100 : (braked ? 1400 : 850), now);
+      crackFilter.Q.setValueAtTime(suppressed ? 1.8 : 0.7, now);
+
+      var crackGain = c.createGain();
+      var crackDecay = suppressed ? 0.065 : (braked ? 0.16 : 0.13);
+      crackGain.gain.setValueAtTime(0.001, now);
+      crackGain.gain.exponentialRampToValueAtTime(masterVol, now + 0.003);
+      crackGain.gain.exponentialRampToValueAtTime(0.0008, now + crackDecay);
+
+      crackSrc.connect(crackFilter);
+      crackFilter.connect(crackGain);
+      crackGain.connect(c.destination);
+      crackSrc.start(now);
+      crackSrc.stop(now + crackDecay + 0.02);
+
+      // 2. Low-frequency muzzle blast thump (pitch-swept sine)
+      var osc = c.createOscillator();
+      osc.type = "triangle";
+      var startHz = suppressed ? 140 : (190 - Math.min(60, (recoilNs || 5) * 3.5));
+      osc.frequency.setValueAtTime(startHz, now);
+      osc.frequency.exponentialRampToValueAtTime(34, now + (suppressed ? 0.055 : 0.11));
+
+      var thumpGain = c.createGain();
+      var thumpVol = suppressed ? 0.22 : Math.min(0.6, 0.35 * intensity);
+      thumpGain.gain.setValueAtTime(thumpVol, now);
+      thumpGain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.06 : 0.12));
+
+      osc.connect(thumpGain);
+      thumpGain.connect(c.destination);
+      osc.start(now);
+      osc.stop(now + 0.14);
+
+      // 3. Subtle outdoor range echo tail (non-suppressed)
+      if (!suppressed) {
+        var tailSrc = c.createBufferSource();
+        tailSrc.buffer = noiseBuffer;
+        var tailFilter = c.createBiquadFilter();
+        tailFilter.type = "lowpass";
+        tailFilter.frequency.setValueAtTime(620, now);
+        tailFilter.frequency.exponentialRampToValueAtTime(160, now + 0.42);
+
+        var tailGain = c.createGain();
+        tailGain.gain.setValueAtTime(0.001, now);
+        tailGain.gain.linearRampToValueAtTime(masterVol * 0.34, now + 0.015);
+        tailGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.44);
+
+        tailSrc.connect(tailFilter);
+        tailFilter.connect(tailGain);
+        tailGain.connect(c.destination);
+        tailSrc.start(now);
+        tailSrc.stop(now + 0.46);
+      }
+    }
+
+    function playSteelPing(distYd) {
+      if (!soundEnabled) return;
+      var c = ensureContext();
+      if (!c) return;
+
+      var now = c.currentTime;
+      var atten = Math.max(0.18, Math.min(0.45, 0.42 - (distYd || 100) * 0.00045));
+      var freqs = [2080, 3260, 4780];
+      for (var i = 0; i < freqs.length; i++) {
+        var osc = c.createOscillator();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freqs[i], now);
+        var g = c.createGain();
+        var vol = atten / (i + 1.3);
+        var decay = 0.42 - i * 0.09;
+        g.gain.setValueAtTime(0.0008, now);
+        g.gain.exponentialRampToValueAtTime(vol, now + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.0005, now + decay);
+        osc.connect(g);
+        g.connect(c.destination);
+        osc.start(now);
+        osc.stop(now + decay + 0.02);
+      }
+    }
+
+    function playDirtThud() {
+      if (!soundEnabled) return;
+      var c = ensureContext();
+      if (!c) return;
+
+      var now = c.currentTime;
+      var src = c.createBufferSource();
+      src.buffer = noiseBuffer;
+      var lp = c.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(240, now);
+      var g = c.createGain();
+      g.gain.setValueAtTime(0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.09);
+      src.connect(lp);
+      lp.connect(g);
+      g.connect(c.destination);
+      src.start(now);
+      src.stop(now + 0.11);
+    }
+
+    return {
+      unlock: ensureContext,
+      playGunshot: playGunshot,
+      playSteelPing: playSteelPing,
+      playDirtThud: playDirtThud
+    };
+  })();
 
   function sendUnity(method, value) {
     if (!unityInstance) return;
@@ -101,6 +256,18 @@
     }
   }
 
+  function cancelBurst() {
+    for (var i = 0; i < burstTimers.length; i++) {
+      clearTimeout(burstTimers[i]);
+    }
+    burstTimers = [];
+  }
+
+  function fireSingleShot() {
+    RangeAudio.playGunshot(state.recoilNs, state.suppressor, state.muzzleBrake);
+    sendUnity("JsFire", "1");
+  }
+
   // Receive live telemetry snapshots from RangeSandboxController via DownrangeBridge.jslib
   window.onDownrangeTelemetry = function (jsonText) {
     var d;
@@ -113,6 +280,9 @@
     if (typeof d.loadIndex === "number" && loadSelect.value !== String(d.loadIndex)) {
       loadSelect.value = String(d.loadIndex);
     }
+
+    state.recoilNs = typeof d.recoilNs === "number" ? d.recoilNs : 5.0;
+    state.audioTag = d.audioTag || "Standard";
 
     loadMeta.textContent =
       d.dragModel + " BC " + Number(d.bc).toFixed(3) +
@@ -134,6 +304,15 @@
         (d.hitSteel ? driftPrefix + Number(d.hitDriftIn).toFixed(1) + "\" X \u00b7 " : "") +
         d.hitOutcome;
       metricImpactCell.classList.toggle("hit-steel", !!d.hitSteel);
+
+      if (typeof d.impactSeq === "number" && d.impactSeq > lastImpactSeq) {
+        lastImpactSeq = d.impactSeq;
+        if (d.hitSteel) {
+          RangeAudio.playSteelPing(d.hitDistYd);
+        } else {
+          RangeAudio.playDirtThud();
+        }
+      }
     } else {
       metricImpact.textContent = d.shotSummary || "Ready to fire";
       metricTerminal.textContent = "\u2014";
@@ -161,6 +340,13 @@
     setActiveCam(d.cameraMode);
   };
 
+  soundBtn.addEventListener("click", function () {
+    soundEnabled = !soundEnabled;
+    soundBtn.textContent = soundEnabled ? "Sound: On" : "Muted";
+    soundBtn.setAttribute("aria-pressed", soundEnabled ? "true" : "false");
+    if (soundEnabled) RangeAudio.unlock();
+  });
+
   // Wire mobile tab switcher
   tabButtons.forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -177,11 +363,31 @@
   });
 
   // Wire primary action & control bindings
-  btnFire.addEventListener("click", function () { sendUnity("JsFire", "1"); });
-  btnFire5.addEventListener("click", function () { sendUnity("JsFire", "5"); });
-  btnClear.addEventListener("click", function () { sendUnity("JsClear", "1"); });
+  btnFire.addEventListener("click", function () {
+    cancelBurst();
+    fireSingleShot();
+  });
+
+  btnFire5.addEventListener("click", function () {
+    cancelBurst();
+    RangeAudio.unlock();
+    for (var i = 0; i < 5; i++) {
+      (function (idx) {
+        var t = setTimeout(function () {
+          fireSingleShot();
+        }, idx * 130);
+        burstTimers.push(t);
+      })(i);
+    }
+  });
+
+  btnClear.addEventListener("click", function () {
+    cancelBurst();
+    sendUnity("JsClear", "1");
+  });
 
   loadSelect.addEventListener("change", function () {
+    cancelBurst();
     sendUnity("JsSelectLoad", loadSelect.value);
   });
 
@@ -260,7 +466,7 @@
       return;
     }
 
-    loadingStatus.textContent = "Downloading & compiling WebAssembly (~6 MB)...";
+    loadingStatus.textContent = "Downloading & compiling WebAssembly (~5.2 MB)...";
     createUnityInstance(canvas, config, function (progress) {
       var pct = Math.max(4, Math.min(100, Math.round(progress * 100)));
       progressFill.style.width = pct + "%";

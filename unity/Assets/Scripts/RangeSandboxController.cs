@@ -86,6 +86,7 @@ namespace StackBAGG.Downrange.WebDemo
             public double hitEnergyJ;
             public string hitOutcome;
             public double hitDriftIn;
+            public int impactSeq;
         }
 
         private BallisticWorld _world;
@@ -133,6 +134,7 @@ namespace StackBAGG.Downrange.WebDemo
         private double _hitEnergyJ;
         private string _hitOutcome = "";
         private double _hitDriftIn;
+        private int _impactSeq;
 
         private static readonly Color GoldSupersonic = new Color(0.95f, 0.78f, 0.28f, 1f);
         private static readonly Color CyanSubsonic = new Color(0.40f, 0.82f, 0.98f, 0.85f);
@@ -331,21 +333,41 @@ namespace StackBAGG.Downrange.WebDemo
                 : Shader.Find("Sprites/Default");
             _trailMaterial = new Material(trailShader != null ? trailShader : Shader.Find("Unlit/Color"));
 
-            // Range floor
-            GameObject ground = CreateRangeBox("RangeFloor", new Vector3(0f, -0.5f, 275f), new Vector3(90f, 1f, 600f), new Color(0.22f, 0.27f, 0.20f));
-            ground.AddComponent<BallisticSurface>().Preset = SurfacePreset.DirtBerm;
+            // Heavy stop-surface specs so rifle rounds never punch through range steel/berms or skip-ricochet into the void.
+            SurfaceSpec rangeSteelStop = new SurfaceSpec
+            {
+                HardnessJPerCm2 = 150000.0,
+                ThicknessCm = 2.5,
+                RicochetMaxGrazingDeg = 0.0,
+                RicochetSpeedRetention = 0.0,
+                ExitScatterDeg = 0.0
+            };
+            SurfaceSpec earthBackstop = new SurfaceSpec
+            {
+                HardnessJPerCm2 = 500000.0,
+                ThicknessCm = 500.0,
+                RicochetMaxGrazingDeg = 0.0,
+                RicochetSpeedRetention = 0.0,
+                ExitScatterDeg = 0.0
+            };
+
+            // Extended range floor (covers -500 m to +15,500 m so even 33 deg high-angle safety arcs land & stop cleanly)
+            GameObject ground = CreateRangeBox("RangeFloor", new Vector3(0f, -1.0f, 7500f), new Vector3(2400f, 2f, 16000f), new Color(0.22f, 0.27f, 0.20f));
+            AttachCustomSurface(ground, earthBackstop);
 
             // Center gravel shooting lane
             GameObject lane = CreateRangeBox("RangeLane", new Vector3(0f, 0.01f, 255f), new Vector3(14f, 0.02f, 520f), new Color(0.32f, 0.30f, 0.26f), withCollider: false);
             lane.isStatic = true;
 
-            // Side berms
-            CreateRangeBox("SideBermLeft", new Vector3(-22f, 2.5f, 260f), new Vector3(10f, 5f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: false);
-            CreateRangeBox("SideBermRight", new Vector3(22f, 2.5f, 260f), new Vector3(10f, 5f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: false);
+            // Solid side berms (stop errant high-wind or wide-azimuth shots)
+            GameObject leftBerm = CreateRangeBox("SideBermLeft", new Vector3(-22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: true);
+            AttachCustomSurface(leftBerm, earthBackstop);
+            GameObject rightBerm = CreateRangeBox("SideBermRight", new Vector3(22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: true);
+            AttachCustomSurface(rightBerm, earthBackstop);
 
-            // Backstop berm at 550 yd
-            GameObject berm = CreateRangeBox("BackstopBerm", new Vector3(0f, 12f, 512f), new Vector3(90f, 24f, 18f), new Color(0.38f, 0.30f, 0.22f));
-            berm.AddComponent<BallisticSurface>().Preset = SurfacePreset.DirtBerm;
+            // Tall backstop berm at 550 yd (~503 m)
+            GameObject berm = CreateRangeBox("BackstopBerm", new Vector3(0f, 20f, 515f), new Vector3(110f, 40f, 24f), new Color(0.38f, 0.30f, 0.22f));
+            AttachCustomSurface(berm, earthBackstop);
 
             // Shooting bench
             CreateRangeBox("ShootingBench", new Vector3(0f, 0.55f, 0.4f), new Vector3(1.6f, 1.1f, 1.2f), new Color(0.26f, 0.22f, 0.18f), withCollider: false);
@@ -378,8 +400,8 @@ namespace StackBAGG.Downrange.WebDemo
                 float sz = plateSizes[i];
                 Vector3 pos = new Vector3(x, 1.524f, z);
 
-                GameObject plate = CreateRangeBox($"AR500_{targetYards[i]}yd", pos, new Vector3(sz, sz * 1.15f, 0.08f), plateColors[i]);
-                plate.AddComponent<BallisticSurface>().Preset = SurfacePreset.Ar500Steel;
+                GameObject plate = CreateRangeBox($"AR500_{targetYards[i]}yd", pos, new Vector3(sz, sz * 1.15f, 0.14f), plateColors[i]);
+                AttachCustomSurface(plate, rangeSteelStop);
 
                 CreateRangeBox($"Post_{targetYards[i]}yd", new Vector3(x, 0.76f, z + 0.09f), new Vector3(0.09f, 1.52f, 0.09f), new Color(0.18f, 0.20f, 0.24f), withCollider: false);
 
@@ -415,6 +437,13 @@ namespace StackBAGG.Downrange.WebDemo
             _cam.backgroundColor = new Color(0.10f, 0.16f, 0.25f);
             _cam.farClipPlane = 4500f;
             _cam.nearClipPlane = 0.15f;
+        }
+
+        private static void AttachCustomSurface(GameObject go, SurfaceSpec spec)
+        {
+            BallisticSurface surf = go.AddComponent<BallisticSurface>();
+            surf.Preset = SurfacePreset.Custom;
+            surf.CustomSpec = spec;
         }
 
         private static GameObject CreateRangeBox(string name, Vector3 pos, Vector3 scale, Color color, bool withCollider = true)
@@ -685,6 +714,12 @@ namespace StackBAGG.Downrange.WebDemo
             _hitEnergyJ = energyJ;
             _hitOutcome = evt.Impact.Outcome.ToString();
             _hitDriftIn = driftIn;
+            _impactSeq++;
+
+            if (evt.ProjectileId == _trackedProjectileId)
+            {
+                _trackedPosition = evt.Point;
+            }
 
             _impactSummary =
                 $"Hit {_hitTarget} @ {distYd:F1} yd | {evt.StateAtImpact.TimeS:F2}s | {fps:F0} fps | {energyFtLb:F0} ft-lb | {_hitOutcome}";
@@ -788,7 +823,8 @@ namespace StackBAGG.Downrange.WebDemo
                 hitEnergyFtLb = _hitEnergyFtLb,
                 hitEnergyJ = _hitEnergyJ,
                 hitOutcome = _hitOutcome,
-                hitDriftIn = _hitDriftIn
+                hitDriftIn = _hitDriftIn,
+                impactSeq = _impactSeq
             };
             Downrange_OnTelemetry(JsonUtility.ToJson(payload));
         }
