@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.7.0";
+  var BUILD_VER = "0.7.1";
   var UNITY_TARGET = "DownRangeSandbox";
 
   // Swallow unrelated browser-injected errors (e.g., Brave/Firefox iOS `__firefox__` WKWebView hooks
@@ -81,6 +81,8 @@
   var dockSections = Array.prototype.slice.call(document.querySelectorAll(".dock-section"));
 
   var unityInstance = null;
+  var engineReady = false;
+  var initWatchdog = null;
   var lastImpactSeq = 0;
   var soundEnabled = true;
   var burstTimers = [];
@@ -461,15 +463,47 @@
     };
   })();
 
-  function sendUnity(method, value) {
-    if (!unityInstance) return;
-    unityInstance.SendMessage(UNITY_TARGET, method, String(value));
+  function formatErrorText(err) {
+    if (!err) return "Unknown WebGL runtime error.";
+    if (typeof err === "string") return err;
+    if (err.message) return String(err.message);
+    return String(err);
   }
 
   function showError(msg) {
-    errorBanner.textContent = msg;
+    cancelBurst();
+    if (initWatchdog) {
+      clearTimeout(initWatchdog);
+      initWatchdog = null;
+    }
+    setControlsEnabled(false);
+    errorBanner.textContent = "";
+
+    var span = document.createElement("span");
+    span.className = "error-banner-text";
+    span.textContent = msg;
+    errorBanner.appendChild(span);
+
+    var reloadBtn = document.createElement("button");
+    reloadBtn.type = "button";
+    reloadBtn.className = "error-reload-btn";
+    reloadBtn.textContent = "Reload Range";
+    reloadBtn.addEventListener("click", function () {
+      window.location.reload();
+    });
+    errorBanner.appendChild(reloadBtn);
+
     errorBanner.classList.remove("hidden");
     loadingOverlay.classList.add("hidden");
+  }
+
+  function sendUnity(method, value) {
+    if (!unityInstance || !engineReady) return;
+    try {
+      unityInstance.SendMessage(UNITY_TARGET, method, String(value));
+    } catch (err) {
+      showError("Simulation runtime error (" + method + "): " + formatErrorText(err));
+    }
   }
 
   function showBanner(msg, type) {
@@ -572,6 +606,19 @@
     sendUnity("JsFire", "1");
   }
 
+  function formatWindDrift(driftIn) {
+    var val = Number(driftIn) || 0;
+    if (Math.abs(val) < 0.05) {
+      return "0.0\" drift";
+    }
+    var sign = val > 0 ? "+" : "-";
+    var absIn = Math.abs(val);
+    if (absIn >= 360) {
+      return sign + (absIn / 36).toFixed(1) + " yd drift";
+    }
+    return sign + absIn.toFixed(1) + "\" drift";
+  }
+
   // Receive live telemetry snapshots from RangeSandboxController via DownrangeBridge.jslib
   window.onDownrangeTelemetry = function (jsonText) {
     var d;
@@ -579,6 +626,16 @@
       d = JSON.parse(jsonText);
     } catch (e) {
       return;
+    }
+
+    if (!engineReady && d.ready) {
+      engineReady = true;
+      if (initWatchdog) {
+        clearTimeout(initWatchdog);
+        initWatchdog = null;
+      }
+      loadingOverlay.classList.add("hidden");
+      setControlsEnabled(true);
     }
 
     if (typeof d.loadIndex === "number" && loadSelect.value !== String(d.loadIndex)) {
@@ -603,21 +660,20 @@
     if (d.hasHit) {
       if (d.hitBarrier) {
         metricImpact.textContent = d.piercedBarrier
-          ? "PIERCED " + d.hitBarrierName + " (" + Math.round(d.barrierRetainedPct) + "% E)"
-          : "STOPPED by " + d.hitBarrierName;
+          ? "PIERCED " + d.hitBarrierName + " (~" + Math.round(d.barrierRetainedPct) + "% E, illust.)"
+          : "STOPPED by " + d.hitBarrierName + " (illust.)";
       } else if (d.hitTargetBoard) {
         var prefix = d.piercedBarrier && d.hitBarrierName ? "Thru " + d.hitBarrierName + " \u2192 " : "";
         metricImpact.textContent = prefix + d.hitRing + " (" + Number(d.hitRadiusIn).toFixed(1) + "\" off)";
       } else {
-        metricImpact.textContent = d.hitTarget + " @ " + Number(d.hitDistYd).toFixed(1) + " yd";
+        var surfaceLabel = d.hitTarget === "RangeFloor" ? "Ground" : d.hitTarget;
+        metricImpact.textContent = surfaceLabel + " @ " + Number(d.hitDistYd).toFixed(1) + " yd";
       }
       metricTerminal.textContent =
         Math.round(d.hitSpeedFps).toLocaleString() + " fps \u00b7 " +
         Math.round(d.hitEnergyFtLb).toLocaleString() + " ft-lb";
-      var driftPrefix = d.hitDriftIn >= 0 ? "+" : "";
       metricDrift.textContent =
-        Number(d.hitTofS).toFixed(2) + " s \u00b7 " +
-        (d.hitTargetBoard ? driftPrefix + Number(d.hitDriftIn).toFixed(1) + "\" X" : d.hitOutcome);
+        Number(d.hitTofS).toFixed(2) + " s \u00b7 " + formatWindDrift(d.hitDriftIn);
       metricImpactCell.classList.toggle("hit-steel", !!(d.hitBullseye || (d.hitBarrier && !d.piercedBarrier)));
 
       if (typeof d.impactSeq === "number" && d.impactSeq > lastImpactSeq) {
@@ -638,6 +694,16 @@
           RangeAudio.playDirtThud();
         }
       }
+    } else if (d.timedOut) {
+      metricImpact.textContent = d.shotSummary || "Shot timed out (>60 s)";
+      metricTerminal.textContent = "\u2014";
+      metricDrift.textContent = "Timed out (>60 s)";
+      metricImpactCell.classList.remove("hit-steel");
+    } else if (d.inFlight) {
+      metricImpact.textContent = "In flight \u00b7 " + Math.round(d.flightDistYd || 0).toLocaleString() + " yd";
+      metricTerminal.textContent = "Alt " + Math.round(d.flightAltFt || 0).toLocaleString() + " ft";
+      metricDrift.textContent = Number(d.flightTofS || 0).toFixed(1) + " s \u00b7 Airborne";
+      metricImpactCell.classList.remove("hit-steel");
     } else {
       metricImpact.textContent = d.shotSummary || "Ready to fire";
       metricTerminal.textContent = "\u2014";
@@ -834,8 +900,19 @@
     productName: "DownRange3D",
     productVersion: BUILD_VER,
     showBanner: showBanner,
-    errorHandler: function (err) {
-      return isExternalBrowserError(err, "");
+    errorHandler: function (err, url, line) {
+      if (isExternalBrowserError(err, url)) {
+        return true;
+      }
+      showError("3D simulation error: " + formatErrorText(err));
+      return true;
+    },
+    abortHandler: function (msg) {
+      if (isExternalBrowserError(msg, "")) {
+        return true;
+      }
+      showError("3D simulation halted: " + formatErrorText(msg));
+      return true;
     }
   };
 
@@ -863,11 +940,17 @@
     })
       .then(function (instance) {
         unityInstance = instance;
-        loadingOverlay.classList.add("hidden");
-        setControlsEnabled(true);
         fullscreenBtn.addEventListener("click", function () {
-          unityInstance.SetFullscreen(1);
+          if (unityInstance) unityInstance.SetFullscreen(1);
         });
+        if (!engineReady) {
+          loadingStatus.textContent = "Building 3D range & targets...";
+          initWatchdog = setTimeout(function () {
+            if (!engineReady) {
+              showError("3D range initialization timed out. Tap Reload Range to try again.");
+            }
+          }, 15000);
+        }
       })
       .catch(function (err) {
         showError("Unable to start 3D WebGL simulation: " + String(err));

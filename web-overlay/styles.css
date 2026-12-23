@@ -480,9 +480,34 @@ a.mode-pill:hover {
   background: #f2c747;
 }
 
-.swatch.cyan {
-  background: var(--cyan);
-  margin-left: 6px;
+.dock-legal {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.71rem;
+  line-height: 1.35;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.dock-legal-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dock-legal a {
+  color: var(--gold);
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.dock-legal a:hover {
+  color: var(--gold-bright);
+  text-decoration: underline;
 }
 
 .pill-grid {
@@ -618,6 +643,11 @@ a.mode-pill:hover {
   right: 12px;
   bottom: 12px;
   z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
   background: rgba(127, 29, 29, 0.96);
   border: 1px solid var(--danger);
   border-radius: 8px;
@@ -625,6 +655,28 @@ a.mode-pill:hover {
   color: #fff;
   font-size: 0.84rem;
   line-height: 1.4;
+}
+
+.error-banner-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.error-reload-btn {
+  flex-shrink: 0;
+  background: var(--gold);
+  color: #0b1120;
+  border: 1px solid var(--gold-bright);
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.error-reload-btn:hover {
+  background: var(--gold-bright);
 }
 
 /* 404 Page */

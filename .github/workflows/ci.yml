@@ -30,6 +30,9 @@ jobs:
               "styles.css",
               "404.html",
               "_headers",
+              "favicon.svg",
+              "favicon.ico",
+              "og-range.png",
               "Build/downrange.loader.js",
               "Build/downrange.framework.js.unityweb",
               "Build/downrange.data.unityweb",
@@ -39,9 +42,12 @@ jobs:
               p = pub / rel
               assert p.is_file(), f"Missing {rel}"
 
-          # Ensure zero inline script or style blocks so strict CSP holds
+          # Ensure zero inline script or style blocks/attributes so strict CSP holds
           html = (pub / "index.html").read_text()
           assert "<script>" not in html and "<style>" not in html, "Inline script/style violates CSP"
+          assert not re.search(r"\sstyle=", html, re.I), "Inline style attribute violates CSP"
+          assert "https://range.stackbagg.com/og-range.png" in html, "Missing absolute og:image"
+          assert "https://stackbagg.com/privacy" in html and "https://stackbagg.com/disclosure" in html, "Missing legal links"
 
           headers = (pub / "_headers").read_text()
           assert "wasm-unsafe-eval" in headers

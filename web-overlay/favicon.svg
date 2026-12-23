@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>StackBAGG</title>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#1F2224" stroke="#D1AA52" stroke-width="4"/>
+  <path fill="#D1AA52" d="M20 14h15c8 0 12 4 12 10 0 4-2 7-6 8 5 1 8 5 8 10 0 7-5 11-13 11H20v-6h4V20h-4zm11 6v10h4c3 0 5-2 5-5s-2-5-5-5zm0 16v11h5c4 0 6-2 6-5.5S40 36 36 36z"/>
+</svg>

@@ -5,7 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>StackBAGG Down Range — Interactive 3D Ballistics Range</title>
   <meta name="description" content="Mobile- and desktop-ready 3D ballistics physics sandbox powered by the open-source StackBAGG Down Range engine (G1/G7/GS drag, RK4, atmosphere, wind, and recoil). For education and firearm safety.">
-  <link rel="stylesheet" href="/styles.css?v=0.7.0">
+  <link rel="canonical" href="https://range.stackbagg.com/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="32x32">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="StackBAGG">
+  <meta property="og:title" content="StackBAGG Down Range — Interactive 3D Ballistics Range">
+  <meta property="og:description" content="Explore 3D bullet flight, drop, wind drift, color-coded group spreads, and illustrative barriers across 13 nominal loads. 100% client-side MIT open source for education and firearm safety.">
+  <meta property="og:url" content="https://range.stackbagg.com/">
+  <meta property="og:image" content="https://range.stackbagg.com/og-range.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="StackBAGG Down Range — Interactive 3D Ballistics Range Simulator">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="StackBAGG Down Range — Interactive 3D Ballistics Range">
+  <meta name="twitter:description" content="Explore 3D bullet flight, drop, wind drift, color-coded group spreads, and illustrative barriers across 13 nominal loads.">
+  <meta name="twitter:image" content="https://range.stackbagg.com/og-range.png">
+  <link rel="stylesheet" href="/styles.css?v=0.7.1">
 </head>
 <body>
   <header class="top-bar">
@@ -146,7 +162,7 @@
 
         <section class="dock-section" data-panel="env">
           <h2 class="section-heading">Barriers, Environment &amp; Mods</h2>
-          <p class="sub-label">Safety Barrier (5 yd ahead of target)</p>
+          <p class="sub-label">Illustrative Barrier (5 yd ahead &mdash; simplified model, not cover)</p>
           <div class="pill-grid four">
             <button class="pill-btn active" type="button" data-barrier="0" disabled>None</button>
             <button class="pill-btn" type="button" data-barrier="1" disabled>Drywall</button>
@@ -178,14 +194,20 @@
           <p class="legend-line">
             Holes &amp; trails auto-color per load &mdash; switch loads without clearing to compare 5-shot spreads!
           </p>
-          <p class="disclaimer-line">
-            Educational &amp; firearm safety simulation only (nominal catalog physics, not a fire-control tool). 100% client-side MIT open source.
-          </p>
         </section>
       </div>
+
+      <footer class="dock-legal">
+        <span>Education &amp; safety sim only (nominal physics, not for aiming). 100% client-side MIT open source.</span>
+        <span class="dock-legal-links">
+          <a href="https://stackbagg.com/privacy" target="_blank" rel="noopener">Privacy</a>
+          <span aria-hidden="true">&middot;</span>
+          <a href="https://stackbagg.com/disclosure" target="_blank" rel="noopener">Disclosure</a>
+        </span>
+      </footer>
     </aside>
   </div>
 
-  <script src="/app.js?v=0.7.0" defer></script>
+  <script src="/app.js?v=0.7.1" defer></script>
 </body>
 </html>

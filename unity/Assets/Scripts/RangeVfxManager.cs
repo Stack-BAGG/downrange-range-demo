@@ -149,7 +149,7 @@ namespace StackBAGG.Downrange.WebDemo
             }
         }
 
-        public void UpdateBulletHead(int projectileId, Vector3 from, Vector3 to)
+        public void UpdateBulletHead(int projectileId, Vector3 from, Vector3 to, bool highArcScale = false)
         {
             if (!_bulletHeads.TryGetValue(projectileId, out Transform tr) || tr == null)
             {
@@ -162,10 +162,12 @@ namespace StackBAGG.Downrange.WebDemo
                 r.sharedMaterial = _bulletHeadMat;
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 tr = go.transform;
-                tr.localScale = new Vector3(0.055f, 0.055f, 0.19f);
                 _bulletHeads[projectileId] = tr;
             }
 
+            tr.localScale = highArcScale
+                ? new Vector3(1.4f, 1.4f, 4.0f)
+                : new Vector3(0.055f, 0.055f, 0.19f);
             tr.position = to;
             Vector3 seg = to - from;
             if (seg.sqrMagnitude > 1e-6f)
