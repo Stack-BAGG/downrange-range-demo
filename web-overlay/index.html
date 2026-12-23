@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>StackBAGG Down Range — Interactive 3D Ballistics Range</title>
   <meta name="description" content="Mobile- and desktop-ready 3D ballistics physics sandbox powered by the open-source StackBAGG Down Range engine (G1/G7/GS drag, RK4, atmosphere, wind, and recoil). For education and firearm safety.">
-  <link rel="stylesheet" href="/styles.css?v=0.3.0">
+  <link rel="stylesheet" href="/styles.css?v=0.4.0">
 </head>
 <body>
   <header class="top-bar">
@@ -18,7 +18,8 @@
       <a href="https://stackbagg.com/pillars/guns/bullet-flight">2D Sim</a>
       <a class="desktop-only" href="https://github.com/Stack-BAGG/downrange-ballistics-core" target="_blank" rel="noopener">C++ Core</a>
       <a class="desktop-only" href="https://github.com/Stack-BAGG/downrange-ballistics-unity" target="_blank" rel="noopener">Unity UPM</a>
-      <button id="sound-btn" class="btn-ghost" type="button" aria-pressed="true" title="Toggle gunshot and target audio">Sound: On</button>
+      <button id="scope-btn" class="btn-ghost active" type="button" aria-pressed="true" title="Toggle close-up target spotting scope" disabled>Scope</button>
+      <button id="sound-btn" class="btn-ghost" type="button" aria-pressed="true" title="Toggle gunshot and target audio">Sound</button>
       <button id="fullscreen-btn" class="btn-ghost" type="button" disabled>Full</button>
     </nav>
   </header>
@@ -27,6 +28,10 @@
     <main class="stage-column">
       <div id="unity-fullscreen-container" class="stage-frame">
         <canvas id="unity-canvas" tabindex="-1" aria-label="Interactive 3D ballistics simulation canvas"></canvas>
+
+        <div id="scope-frame" class="scope-frame hidden" aria-hidden="true">
+          <span id="scope-badge" class="scope-badge">100 yd TARGET</span>
+        </div>
 
         <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
           <div class="loading-card">
@@ -140,6 +145,7 @@
             <button class="pill-btn" type="button" data-cam="2" disabled>Target</button>
             <button class="pill-btn" type="button" data-cam="3" disabled>Follow</button>
           </div>
+          <button id="toggle-scope-dock" class="pill-btn active" type="button" aria-pressed="true" disabled>Target Close-Up Scope: ON</button>
           <p class="legend-line">
             <span class="swatch gold"></span> Supersonic (&ge; Mach 1)
             <span class="swatch cyan"></span> Subsonic
@@ -152,6 +158,6 @@
     </aside>
   </div>
 
-  <script src="/app.js?v=0.3.0" defer></script>
+  <script src="/app.js?v=0.4.0" defer></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.3.0";
+  var BUILD_VER = "0.4.0";
   var UNITY_TARGET = "DownRangeSandbox";
 
   var canvas = document.getElementById("unity-canvas");
@@ -11,6 +11,10 @@
   var errorBanner = document.getElementById("error-banner");
   var fullscreenBtn = document.getElementById("fullscreen-btn");
   var soundBtn = document.getElementById("sound-btn");
+  var scopeBtn = document.getElementById("scope-btn");
+  var toggleScopeDock = document.getElementById("toggle-scope-dock");
+  var scopeFrame = document.getElementById("scope-frame");
+  var scopeBadge = document.getElementById("scope-badge");
 
   var btnFire = document.getElementById("btn-fire");
   var btnFire5 = document.getElementById("btn-fire5");
@@ -51,6 +55,7 @@
     slowMo: false,
     suppressor: false,
     muzzleBrake: false,
+    scopeEnabled: true,
     recoilNs: 5.0,
     audioTag: "Standard"
   };
@@ -195,10 +200,33 @@
       src.stop(now + 0.11);
     }
 
+    function playPaperPunch() {
+      if (!soundEnabled) return;
+      var c = ensureContext();
+      if (!c) return;
+
+      var now = c.currentTime;
+      var src = c.createBufferSource();
+      src.buffer = noiseBuffer;
+      var bp = c.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(1600, now);
+      bp.Q.setValueAtTime(1.5, now);
+      var g = c.createGain();
+      g.gain.setValueAtTime(0.24, now);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(c.destination);
+      src.start(now);
+      src.stop(now + 0.07);
+    }
+
     return {
       unlock: ensureContext,
       playGunshot: playGunshot,
       playSteelPing: playSteelPing,
+      playPaperPunch: playPaperPunch,
       playDirtThud: playDirtThud
     };
   })();
@@ -226,7 +254,7 @@
 
   function setControlsEnabled(enabled) {
     var items = [
-      fullscreenBtn, btnFire, btnFire5, btnClear, loadSelect,
+      fullscreenBtn, scopeBtn, toggleScopeDock, btnFire, btnFire5, btnClear, loadSelect,
       sliderPitch, sliderYaw, sliderWind,
       toggleHot, toggleSlowMo, toggleSup, toggleBrake
     ].concat(zeroButtons, camButtons);
@@ -294,21 +322,26 @@
       Number(d.recoilNs).toFixed(1) + " N\u00b7s (" + Math.round(d.recoilJ) + " J)";
 
     if (d.hasHit) {
-      metricImpact.textContent = d.hitTarget + " @ " + Number(d.hitDistYd).toFixed(1) + " yd";
+      if (d.hitTargetBoard) {
+        metricImpact.textContent = d.hitRing + " (" + Number(d.hitRadiusIn).toFixed(1) + "\" off) \u00b7 " + d.hitTarget;
+      } else {
+        metricImpact.textContent = d.hitTarget + " @ " + Number(d.hitDistYd).toFixed(1) + " yd";
+      }
       metricTerminal.textContent =
         Math.round(d.hitSpeedFps).toLocaleString() + " fps \u00b7 " +
         Math.round(d.hitEnergyFtLb).toLocaleString() + " ft-lb";
       var driftPrefix = d.hitDriftIn >= 0 ? "+" : "";
       metricDrift.textContent =
         Number(d.hitTofS).toFixed(2) + " s \u00b7 " +
-        (d.hitSteel ? driftPrefix + Number(d.hitDriftIn).toFixed(1) + "\" X \u00b7 " : "") +
-        d.hitOutcome;
-      metricImpactCell.classList.toggle("hit-steel", !!d.hitSteel);
+        (d.hitTargetBoard ? driftPrefix + Number(d.hitDriftIn).toFixed(1) + "\" X" : d.hitOutcome);
+      metricImpactCell.classList.toggle("hit-steel", !!d.hitBullseye);
 
       if (typeof d.impactSeq === "number" && d.impactSeq > lastImpactSeq) {
         lastImpactSeq = d.impactSeq;
-        if (d.hitSteel) {
+        if (d.hitBullseye) {
           RangeAudio.playSteelPing(d.hitDistYd);
+        } else if (d.hitTargetBoard) {
+          RangeAudio.playPaperPunch();
         } else {
           RangeAudio.playDirtThud();
         }
@@ -318,6 +351,23 @@
       metricTerminal.textContent = "\u2014";
       metricDrift.textContent = "\u2014";
       metricImpactCell.classList.remove("hit-steel");
+    }
+
+    // Sync top-right Picture-in-Picture Target Scope overlay frame
+    state.scopeEnabled = !!d.scopeEnabled;
+    setToggleState(scopeBtn, state.scopeEnabled);
+    setToggleState(toggleScopeDock, state.scopeEnabled);
+    toggleScopeDock.textContent = state.scopeEnabled ? "Target Close-Up Scope: ON" : "Target Close-Up Scope: OFF";
+
+    if (d.scopeVisible && d.scopeWidthPct > 1) {
+      scopeFrame.style.left = d.scopeLeftPct.toFixed(2) + "%";
+      scopeFrame.style.top = d.scopeTopPct.toFixed(2) + "%";
+      scopeFrame.style.width = d.scopeWidthPct.toFixed(2) + "%";
+      scopeFrame.style.height = d.scopeHeightPct.toFixed(2) + "%";
+      scopeBadge.textContent = d.targetYards + " yd TARGET";
+      scopeFrame.classList.remove("hidden");
+    } else {
+      scopeFrame.classList.add("hidden");
     }
 
     sliderPitch.value = Number(d.pitchDeg).toFixed(2);
@@ -340,12 +390,22 @@
     setActiveCam(d.cameraMode);
   };
 
+  function toggleScope() {
+    state.scopeEnabled = !state.scopeEnabled;
+    sendUnity("JsSetScopeEnabled", state.scopeEnabled ? "1" : "0");
+  }
+
+  scopeBtn.addEventListener("click", toggleScope);
+  toggleScopeDock.addEventListener("click", toggleScope);
+
   soundBtn.addEventListener("click", function () {
     soundEnabled = !soundEnabled;
-    soundBtn.textContent = soundEnabled ? "Sound: On" : "Muted";
+    soundBtn.textContent = soundEnabled ? "Sound" : "Muted";
+    soundBtn.classList.toggle("active", soundEnabled);
     soundBtn.setAttribute("aria-pressed", soundEnabled ? "true" : "false");
     if (soundEnabled) RangeAudio.unlock();
   });
+  soundBtn.classList.add("active");
 
   // Wire mobile tab switcher
   tabButtons.forEach(function (btn) {
