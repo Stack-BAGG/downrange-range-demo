@@ -5,7 +5,7 @@
       "depth": 0,
       "source": "git",
       "dependencies": {},
-      "hash": "e21a96e60131f1bddf6a434264aa89e3bdf9f77d"
+      "hash": "41bdb43ad99d3f71549d79c43790146b2e227c75"
     },
     "com.unity.modules.accessibility": {
       "version": "1.0.0",
