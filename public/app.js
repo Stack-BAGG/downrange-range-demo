@@ -1,8 +1,38 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.6.0";
+  var BUILD_VER = "0.6.1";
   var UNITY_TARGET = "DownRangeSandbox";
+
+  // Swallow unrelated browser-injected errors (e.g., Brave/Firefox iOS `__firefox__` WKWebView hooks
+  // or browser extensions) in capture phase before Unity's loader.js aborts createUnityInstance().
+  function isExternalBrowserError(msg, filename) {
+    var text = String(msg || "");
+    var src = String(filename || "");
+    if (/__firefox__|__gCrWeb|__brave__|webkit\.messageHandlers/i.test(text)) {
+      return true;
+    }
+    if (/^(chrome-extension|moz-extension|safari-extension|safari-web-extension|webkit-masked-url):/i.test(src)) {
+      return true;
+    }
+    return false;
+  }
+
+  window.addEventListener("error", function (e) {
+    if (isExternalBrowserError(e && e.message, e && e.filename)) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    }
+  }, true);
+
+  window.addEventListener("unhandledrejection", function (e) {
+    var reason = e && e.reason;
+    var msg = reason && reason.message ? reason.message : reason;
+    if (isExternalBrowserError(msg, "")) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    }
+  }, true);
 
   var canvas = document.getElementById("unity-canvas");
   var loadingOverlay = document.getElementById("loading-overlay");
@@ -793,7 +823,10 @@
     companyName: "StackBAGG",
     productName: "DownRange3D",
     productVersion: BUILD_VER,
-    showBanner: showBanner
+    showBanner: showBanner,
+    errorHandler: function (err) {
+      return isExternalBrowserError(err, "");
+    }
   };
 
   if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
