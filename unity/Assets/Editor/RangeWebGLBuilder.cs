@@ -35,17 +35,30 @@ public static class RangeWebGLBuilder
         GameObject lightGo = new GameObject("Directional Light");
         Light sun = lightGo.AddComponent<Light>();
         sun.type = LightType.Directional;
-        sun.intensity = 1.15f;
-        sun.color = new Color(1.0f, 0.96f, 0.90f);
-        lightGo.transform.rotation = Quaternion.Euler(42f, -28f, 0f);
+        sun.intensity = 1.28f;
+        sun.color = new Color(1.0f, 0.97f, 0.91f);
+        sun.shadows = LightShadows.Soft;
+        sun.shadowStrength = 0.58f;
+        lightGo.transform.rotation = Quaternion.Euler(44f, -32f, 0f);
 
         GameObject camGo = new GameObject("Main Camera");
         camGo.tag = "MainCamera";
         Camera cam = camGo.AddComponent<Camera>();
         cam.clearFlags = CameraClearFlags.SolidColor;
-        cam.backgroundColor = new Color(0.10f, 0.16f, 0.25f);
+        cam.backgroundColor = new Color(0.66f, 0.80f, 0.92f);
         cam.transform.position = new Vector3(0f, 2.05f, -3.4f);
         cam.farClipPlane = 4500f;
+
+        // Bake exponential-squared outdoor horizon fog & trilight ambient into the scene so
+        // Unity WebGL shader stripping retains FOG_EXP2 variants for runtime lighting presets.
+        RenderSettings.fog = true;
+        RenderSettings.fogMode = FogMode.ExponentialSquared;
+        RenderSettings.fogColor = new Color(0.75f, 0.84f, 0.92f);
+        RenderSettings.fogDensity = 0.00058f;
+        RenderSettings.ambientMode = AmbientMode.Trilight;
+        RenderSettings.ambientSkyColor = new Color(0.55f, 0.70f, 0.88f);
+        RenderSettings.ambientEquatorColor = new Color(0.66f, 0.72f, 0.76f);
+        RenderSettings.ambientGroundColor = new Color(0.32f, 0.30f, 0.25f);
 
         GameObject root = new GameObject("DownRangeSandbox");
         RangeSandboxController controller = root.AddComponent<RangeSandboxController>();
@@ -74,10 +87,14 @@ public static class RangeWebGLBuilder
         // on every static host without Content-Encoding proxy conflicts.
         PlayerSettings.companyName = "StackBAGG";
         PlayerSettings.productName = "DownRange3D";
-        PlayerSettings.bundleVersion = "0.6.0";
+        PlayerSettings.bundleVersion = "0.7.0";
         PlayerSettings.defaultWebScreenWidth = 1280;
         PlayerSettings.defaultWebScreenHeight = 720;
         PlayerSettings.runInBackground = true;
+
+        QualitySettings.shadows = ShadowQuality.All;
+        QualitySettings.shadowResolution = ShadowResolution.Medium;
+        QualitySettings.shadowDistance = 135f;
 
         PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
         PlayerSettings.WebGL.decompressionFallback = true;

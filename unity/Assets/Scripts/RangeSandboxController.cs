@@ -123,6 +123,7 @@ namespace StackBAGG.Downrange.WebDemo
             public bool suppressor;
             public bool muzzleBrake;
             public bool slowMo;
+            public bool goldenHour;
             public int cameraMode;
             public bool scopeEnabled;
             public bool scopeVisible;
@@ -180,11 +181,18 @@ namespace StackBAGG.Downrange.WebDemo
         private FirearmEmitter _emitter;
         private Camera _cam;
         private Camera _scopeCam;
-        private Transform _windFlagPivot;
+        private Light _sunLight;
+        private RangeProceduralArt _art;
+        private RangeVfxManager _vfx;
         private Material _trailMaterial;
         private Shader _unlitSpriteShader;
         private Color32[] _cleanBullseyeTemplate;
         private Texture2D _flashTexture;
+
+        private Vector3 _camBasePos = new Vector3(0f, 2.05f, -3.4f);
+        private Quaternion _camBaseRot = Quaternion.identity;
+        private float _recoilPitch;
+        private float _recoilKickZ;
 
         // Reusable Barrier Assembly (Drywall / Pine Wood / AR500 Armor)
         private GameObject _barrierRoot;
@@ -216,6 +224,7 @@ namespace StackBAGG.Downrange.WebDemo
         private bool _suppressor;
         private bool _muzzleBrake;
         private bool _slowMo;
+        private bool _goldenHour;
         private float _pitchDeg;
         private float _yawDeg;
 
@@ -289,6 +298,8 @@ namespace StackBAGG.Downrange.WebDemo
             if (_barrierTexture != null) Destroy(_barrierTexture);
             if (_flashTexture != null) Destroy(_flashTexture);
             ClearImpactFlashes();
+            _vfx?.Dispose();
+            _art?.Dispose();
         }
 
         // ===== Public JS SendMessage Entrypoints =====
@@ -395,6 +406,13 @@ namespace StackBAGG.Downrange.WebDemo
         {
             _slowMo = ParseBool(flagStr);
             ApplyRuntimeConfig();
+            EmitTelemetry();
+        }
+
+        public void JsSetGoldenHour(string flagStr)
+        {
+            _goldenHour = ParseBool(flagStr);
+            _art?.ApplyLightingPreset(_sunLight, _cam, _goldenHour);
             EmitTelemetry();
         }
 
@@ -866,6 +884,8 @@ namespace StackBAGG.Downrange.WebDemo
             if (_unlitSpriteShader == null) _unlitSpriteShader = Shader.Find("Unlit/Color");
 
             _trailMaterial = new Material(_unlitSpriteShader);
+            _art = new RangeProceduralArt(_unlitSpriteShader);
+            _vfx = new RangeVfxManager(_unlitSpriteShader, TrailLayer);
 
             SurfaceSpec targetBackerStop = new SurfaceSpec
             {
@@ -884,34 +904,50 @@ namespace StackBAGG.Downrange.WebDemo
                 ExitScatterDeg = 0.0
             };
 
-            GameObject ground = CreateRangeBox("RangeFloor", new Vector3(0f, -1.0f, 7500f), new Vector3(2400f, 2f, 16000f), new Color(0.22f, 0.27f, 0.20f));
+            Material turfMat = _art.CreateTurfMaterial(new Vector2(240f, 1600f));
+            Material gravelMat = _art.CreateGravelMaterial(new Vector2(3.5f, 130f));
+            Material sideBermMat = _art.CreateDirtMaterial(new Vector2(45f, 2f));
+            Material backstopMat = _art.CreateDirtMaterial(new Vector2(14f, 5f));
+            Material postWoodMat = _art.CreateWoodMaterial(new Vector2(1f, 3f), new Color(0.68f, 0.56f, 0.42f));
+
+            GameObject ground = CreateRangeBox("RangeFloor", new Vector3(0f, -1.0f, 7500f), new Vector3(2400f, 2f, 16000f), Color.white);
+            ground.GetComponent<Renderer>().sharedMaterial = turfMat;
             AttachCustomSurface(ground, earthBackstop);
 
-            GameObject lane = CreateRangeBox("RangeLane", new Vector3(0f, 0.01f, 255f), new Vector3(14f, 0.02f, 520f), new Color(0.32f, 0.30f, 0.26f), withCollider: false);
+            GameObject lane = CreateRangeBox("RangeLane", new Vector3(0f, 0.01f, 255f), new Vector3(14f, 0.02f, 520f), Color.white, withCollider: false);
+            lane.GetComponent<Renderer>().sharedMaterial = gravelMat;
             lane.isStatic = true;
 
-            GameObject leftBerm = CreateRangeBox("SideBermLeft", new Vector3(-22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: true);
+            GameObject leftBerm = CreateRangeBox("SideBermLeft", new Vector3(-22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), Color.white, withCollider: true);
+            leftBerm.GetComponent<Renderer>().sharedMaterial = sideBermMat;
             AttachCustomSurface(leftBerm, earthBackstop);
-            GameObject rightBerm = CreateRangeBox("SideBermRight", new Vector3(22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: true);
+            GameObject rightBerm = CreateRangeBox("SideBermRight", new Vector3(22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), Color.white, withCollider: true);
+            rightBerm.GetComponent<Renderer>().sharedMaterial = sideBermMat;
             AttachCustomSurface(rightBerm, earthBackstop);
 
-            GameObject berm = CreateRangeBox("BackstopBerm", new Vector3(0f, 20f, 515f), new Vector3(110f, 40f, 24f), new Color(0.38f, 0.30f, 0.22f));
+            GameObject berm = CreateRangeBox("BackstopBerm", new Vector3(0f, 20f, 515f), new Vector3(110f, 40f, 24f), Color.white);
+            berm.GetComponent<Renderer>().sharedMaterial = backstopMat;
             AttachCustomSurface(berm, earthBackstop);
 
-            CreateRangeBox("ShootingBench", new Vector3(0f, 0.55f, 0.4f), new Vector3(1.6f, 1.1f, 1.2f), new Color(0.26f, 0.22f, 0.18f), withCollider: false);
+            // Procedural outdoor sky dome, covered timber shooting bay, yardage signs, windsock, mountains & pine tree line
+            _art.BuildSkyAndScenery();
+            if (_art.SkyDomeTransform != null)
+            {
+                _art.SkyDomeTransform.gameObject.layer = TrailLayer;
+            }
 
             int[] stripYards = { 25, 50, 100, 200, 300, 500 };
             for (int i = 0; i < stripYards.Length; i++)
             {
                 float z = stripYards[i] * (float)BallisticMath.MetersPerYard;
-                CreateRangeBox($"YardStrip_{stripYards[i]}yd", new Vector3(0f, 0.025f, z), new Vector3(14f, 0.015f, 0.25f), new Color(0.78f, 0.78f, 0.74f), withCollider: false);
+                CreateRangeBox($"YardStrip_{stripYards[i]}yd", new Vector3(0f, 0.025f, z), new Vector3(14f, 0.015f, 0.25f), new Color(0.86f, 0.85f, 0.80f), withCollider: false);
             }
 
             // Reactive Bullseye target stations at 25, 100, 300, and 500 yd
             int[] targetYards = { 25, 100, 300, 500 };
             float[] targetXs = { -2.0f, 0.0f, 3.0f, -3.4f };
             float[] targetSizes = { 0.52f, 0.62f, 0.96f, 1.32f };
-            Color frameColor = new Color(0.24f, 0.20f, 0.16f);
+            Color frameColor = new Color(0.32f, 0.26f, 0.20f);
 
             _targets = new TargetStation[targetYards.Length];
             for (int i = 0; i < targetYards.Length; i++)
@@ -943,8 +979,10 @@ namespace StackBAGG.Downrange.WebDemo
                 faceRenderer.material = faceMat;
 
                 float postOffset = sz * 0.42f;
-                CreateRangeBox($"PostL_{targetYards[i]}yd", new Vector3(x - postOffset, 0.76f, z + 0.06f), new Vector3(0.06f, 1.52f, 0.06f), new Color(0.20f, 0.18f, 0.16f), withCollider: false);
-                CreateRangeBox($"PostR_{targetYards[i]}yd", new Vector3(x + postOffset, 0.76f, z + 0.06f), new Vector3(0.06f, 1.52f, 0.06f), new Color(0.20f, 0.18f, 0.16f), withCollider: false);
+                GameObject postL = CreateRangeBox($"PostL_{targetYards[i]}yd", new Vector3(x - postOffset, 0.76f, z + 0.06f), new Vector3(0.06f, 1.52f, 0.06f), Color.white, withCollider: false);
+                postL.GetComponent<Renderer>().sharedMaterial = postWoodMat;
+                GameObject postR = CreateRangeBox($"PostR_{targetYards[i]}yd", new Vector3(x + postOffset, 0.76f, z + 0.06f), new Vector3(0.06f, 1.52f, 0.06f), Color.white, withCollider: false);
+                postR.GetComponent<Renderer>().sharedMaterial = postWoodMat;
 
                 _targets[i] = new TargetStation
                 {
@@ -963,19 +1001,9 @@ namespace StackBAGG.Downrange.WebDemo
             }
 
             // Build reusable Over-Penetration Safety Barrier (positioned 5 yd ahead of selected target)
-            BuildBarrierAssembly();
+            BuildBarrierAssembly(postWoodMat);
 
-            // Animated wind flag at 50 yd
-            float flagZ = 50f * (float)BallisticMath.MetersPerYard;
-            CreateRangeBox("WindFlagPole", new Vector3(5.6f, 2.2f, flagZ), new Vector3(0.09f, 4.4f, 0.09f), new Color(0.75f, 0.78f, 0.82f), withCollider: false);
-            GameObject pivot = new GameObject("WindFlagPivot");
-            pivot.transform.position = new Vector3(5.6f, 4.25f, flagZ);
-            _windFlagPivot = pivot.transform;
-            GameObject ribbon = CreateRangeBox("WindFlagRibbon", Vector3.zero, new Vector3(0.06f, 1.7f, 0.38f), new Color(0.94f, 0.22f, 0.20f), withCollider: false);
-            ribbon.transform.SetParent(_windFlagPivot, false);
-            ribbon.transform.localPosition = new Vector3(0f, -0.85f, 0f);
-
-            // Configure main camera
+            // Configure main camera & outdoor lighting
             _cam = Camera.main;
             if (_cam == null)
             {
@@ -985,9 +1013,17 @@ namespace StackBAGG.Downrange.WebDemo
             }
             _cam.depth = 0;
             _cam.clearFlags = CameraClearFlags.SolidColor;
-            _cam.backgroundColor = new Color(0.10f, 0.16f, 0.25f);
             _cam.farClipPlane = 4500f;
             _cam.nearClipPlane = 0.15f;
+            _camBasePos = _cam.transform.position;
+            _camBaseRot = _cam.transform.rotation;
+
+            _sunLight = UnityEngine.Object.FindAnyObjectByType<Light>();
+            _art.ApplyLightingPreset(_sunLight, _cam, _goldenHour);
+            if (_art.SkyDomeTransform != null)
+            {
+                _art.SkyDomeTransform.position = _cam.transform.position;
+            }
 
             // Top-right Picture-in-Picture Target Spotting Scope Camera
             GameObject scopeGo = new GameObject("TargetScopeCamera");
@@ -1003,7 +1039,7 @@ namespace StackBAGG.Downrange.WebDemo
             Physics.SyncTransforms();
         }
 
-        private void BuildBarrierAssembly()
+        private void BuildBarrierAssembly(Material studWoodMat)
         {
             _barrierRoot = new GameObject("SafetyBarrierRoot");
 
@@ -1031,10 +1067,12 @@ namespace StackBAGG.Downrange.WebDemo
             _barrierFaceRenderer.material = bMat;
 
             // Left & right support studs
-            GameObject studL = CreateRangeBox("BarrierStudL", new Vector3(-_barrierWidthM * 0.52f, 1.1f, 0f), new Vector3(0.08f, 2.2f, 0.09f), new Color(0.28f, 0.22f, 0.16f), withCollider: false);
+            GameObject studL = CreateRangeBox("BarrierStudL", new Vector3(-_barrierWidthM * 0.52f, 1.1f, 0f), new Vector3(0.08f, 2.2f, 0.09f), Color.white, withCollider: false);
             studL.transform.SetParent(_barrierRoot.transform, false);
-            GameObject studR = CreateRangeBox("BarrierStudR", new Vector3(_barrierWidthM * 0.52f, 1.1f, 0f), new Vector3(0.08f, 2.2f, 0.09f), new Color(0.28f, 0.22f, 0.16f), withCollider: false);
+            if (studWoodMat != null) studL.GetComponent<Renderer>().sharedMaterial = studWoodMat;
+            GameObject studR = CreateRangeBox("BarrierStudR", new Vector3(_barrierWidthM * 0.52f, 1.1f, 0f), new Vector3(0.08f, 2.2f, 0.09f), Color.white, withCollider: false);
             studR.transform.SetParent(_barrierRoot.transform, false);
+            if (studWoodMat != null) studR.GetComponent<Renderer>().sharedMaterial = studWoodMat;
 
             _barrierRoot.SetActive(false);
         }
@@ -1225,14 +1263,7 @@ namespace StackBAGG.Downrange.WebDemo
 
             _emitter.transform.rotation = Quaternion.Euler(-_pitchDeg, _yawDeg, 0f);
             Time.timeScale = _slowMo ? 0.15f : 1.0f;
-            UpdateWindFlag();
-        }
-
-        private void UpdateWindFlag()
-        {
-            if (_windFlagPivot == null) return;
-            float bendDeg = Mathf.Clamp(_crosswindMph * 3.2f, 0f, 82f);
-            _windFlagPivot.localRotation = Quaternion.Euler(0f, 0f, bendDeg);
+            _art?.UpdateWindsock(_crosswindMph, Time.unscaledTime);
         }
 
         private void ZeroToTarget(int targetIdx)
@@ -1343,6 +1374,13 @@ namespace StackBAGG.Downrange.WebDemo
                 _hasTrackedProjectile = true;
             }
 
+            // Muzzle flash + downwind propellant smoke + physically scaled recoil camera kick
+            float recoilNs = Mathf.Max(0.4f, (float)fullShot.Recoil.ImpulseNs);
+            _vfx?.SpawnMuzzleBlast(muzzlePos, aimDir, _suppressor, _muzzleBrake, recoilNs, (float)(_crosswindMph * 0.44704));
+            float recoilSqrt = Mathf.Sqrt(recoilNs);
+            _recoilPitch = Mathf.Min(4.2f, _recoilPitch + Mathf.Clamp(recoilSqrt * 0.78f, 0.35f, 3.4f));
+            _recoilKickZ = Mathf.Min(0.24f, _recoilKickZ + Mathf.Clamp(recoilSqrt * 0.042f, 0.02f, 0.18f));
+
             double mvFps = fullShot.MuzzleVelocityMps / BallisticMath.MetersPerFoot;
             string groupLabel = count > 1 ? $"{count}-shot group" : "Fired";
             _shotSummary =
@@ -1372,6 +1410,8 @@ namespace StackBAGG.Downrange.WebDemo
                 _trackedPosition = to;
             }
 
+            _vfx?.UpdateBulletHead(id, from, to);
+
             if (!_trails.TryGetValue(id, out LineRenderer lr))
             {
                 while (_trailOrder.Count >= MaxTrails)
@@ -1382,6 +1422,7 @@ namespace StackBAGG.Downrange.WebDemo
                         if (oldLr != null) Destroy(oldLr.gameObject);
                         _trails.Remove(oldId);
                     }
+                    _vfx?.RemoveBulletHead(oldId);
                     _trailPoints.Remove(oldId);
                     _projectileDiametersM.Remove(oldId);
                     _projectileLoads.Remove(oldId);
@@ -1392,11 +1433,24 @@ namespace StackBAGG.Downrange.WebDemo
                 GameObject go = new GameObject($"Trail_{id}");
                 go.layer = TrailLayer;
                 lr = go.AddComponent<LineRenderer>();
-                lr.startWidth = 0.055f;
-                lr.endWidth = 0.025f;
+                lr.startWidth = 0.016f;
+                lr.endWidth = 0.052f;
                 lr.material = _trailMaterial;
-                lr.startColor = trailColor;
-                lr.endColor = trailColor;
+                Gradient grad = new Gradient();
+                grad.SetKeys(
+                    new[]
+                    {
+                        new GradientColorKey(trailColor, 0f),
+                        new GradientColorKey(trailColor, 0.72f),
+                        new GradientColorKey(Color.Lerp(trailColor, Color.white, 0.45f), 1f)
+                    },
+                    new[]
+                    {
+                        new GradientAlphaKey(0.14f, 0f),
+                        new GradientAlphaKey(0.68f, 0.65f),
+                        new GradientAlphaKey(0.98f, 1f)
+                    });
+                lr.colorGradient = grad;
                 _trails[id] = lr;
                 _trailPoints[id] = new List<Vector3>(128) { from };
                 _trailOrder.Enqueue(id);
@@ -1412,8 +1466,15 @@ namespace StackBAGG.Downrange.WebDemo
         {
             if (_trails.TryGetValue(id, out LineRenderer lr) && lr != null)
             {
-                Color c = lr.startColor;
-                lr.endColor = Color.Lerp(c, Color.white, 0.55f);
+                Color c = GetProjectileColor(id);
+                Gradient grad = lr.colorGradient;
+                GradientColorKey[] ckeys = grad.colorKeys;
+                if (ckeys != null && ckeys.Length > 0)
+                {
+                    ckeys[ckeys.Length - 1].color = Color.Lerp(c, Color.white, 0.72f);
+                    grad.colorKeys = ckeys;
+                    lr.colorGradient = grad;
+                }
             }
         }
 
@@ -1430,6 +1491,12 @@ namespace StackBAGG.Downrange.WebDemo
                 ? d
                 : _presets[projLoadIdx].Ammo.BulletDiameterIn * BallisticMath.MetersPerInch;
 
+            Vector3 inDir = new Vector3(
+                (float)evt.StateAtImpact.Velocity.X,
+                (float)evt.StateAtImpact.Velocity.Y,
+                (float)evt.StateAtImpact.Velocity.Z);
+            if (inDir.sqrMagnitude < 1e-4f) inDir = Vector3.forward;
+
             // 1. Check Over-Penetration Safety Barrier strike first
             if (_barrierColliderObj != null && evt.Collider != null && evt.Collider.gameObject == _barrierColliderObj)
             {
@@ -1439,6 +1506,16 @@ namespace StackBAGG.Downrange.WebDemo
 
                 StampBarrierMark(evt.Point, diaM, haloColor, pierced);
                 SpawnSurfaceFlash(evt.Point + new Vector3(0f, 0f, -0.03f), pierced ? 0.16f : 0.24f, pierced ? flashTint : new Color(1.0f, 0.88f, 0.35f, 0.95f));
+                RangeVfxManager.ImpactVfxType barrierVfx = _barrierMode == BarrierMode.Drywall
+                    ? RangeVfxManager.ImpactVfxType.DrywallDust
+                    : (_barrierMode == BarrierMode.PineWood
+                        ? RangeVfxManager.ImpactVfxType.WoodChips
+                        : RangeVfxManager.ImpactVfxType.SteelSparks);
+                _vfx?.SpawnImpactBurst(evt.Point, evt.Normal, inDir, barrierVfx, pierced);
+                if (!pierced)
+                {
+                    _vfx?.RemoveBulletHead(evt.ProjectileId);
+                }
 
                 if (pierced)
                 {
@@ -1505,6 +1582,8 @@ namespace StackBAGG.Downrange.WebDemo
 
             bool cameThroughBarrier = _projectileBarrierPasses.TryGetValue(evt.ProjectileId, out BarrierPassInfo passInfo);
 
+            _vfx?.RemoveBulletHead(evt.ProjectileId);
+
             if (isTargetBoard)
             {
                 ringLabel = StampTargetBulletHole(
@@ -1519,10 +1598,15 @@ namespace StackBAGG.Downrange.WebDemo
                 RecordTargetGroupHit(hitTargetIdx, projLoadIdx, offsetXIn, offsetYIn);
                 _targets[hitTargetIdx].FlashTimer = 0.4f;
                 SpawnTargetHitFlash(_targets[hitTargetIdx], evt.Point, isBullseye, flashTint);
+                if (isBullseye)
+                {
+                    _vfx?.SpawnImpactBurst(evt.Point, Vector3.back, inDir, RangeVfxManager.ImpactVfxType.SteelSparks, false);
+                }
                 driftIn = offsetXIn;
             }
             else
             {
+                _vfx?.SpawnImpactBurst(evt.Point, evt.Normal, inDir, RangeVfxManager.ImpactVfxType.DirtPlume, false);
                 SpawnMissMarker(evt.Point);
             }
 
@@ -1655,6 +1739,7 @@ namespace StackBAGG.Downrange.WebDemo
                 if (m != null) Destroy(m);
             }
             ClearImpactFlashes();
+            _vfx?.ClearAll();
 
             if (_targets != null)
             {
@@ -1756,6 +1841,7 @@ namespace StackBAGG.Downrange.WebDemo
                 suppressor = _suppressor,
                 muzzleBrake = _muzzleBrake,
                 slowMo = _slowMo,
+                goldenHour = _goldenHour,
                 cameraMode = (int)_cameraMode,
                 scopeEnabled = _scopeEnabled,
                 scopeVisible = IsScopeActuallyVisible(),
@@ -1834,14 +1920,21 @@ namespace StackBAGG.Downrange.WebDemo
                 }
             }
 
-            if (_windFlagPivot != null && _crosswindMph > 0.5f)
-            {
-                float baseBend = Mathf.Clamp(_crosswindMph * 3.2f, 0f, 82f);
-                float flutter = Mathf.Sin(Time.unscaledTime * (4f + _crosswindMph * 0.4f)) * Mathf.Min(6f, _crosswindMph * 0.35f);
-                _windFlagPivot.localRotation = Quaternion.Euler(0f, 0f, baseBend + flutter);
-            }
+            float udt = Time.unscaledDeltaTime;
+            float recoilDecay = Mathf.Exp(-14f * udt);
+            _recoilPitch *= recoilDecay;
+            _recoilKickZ *= recoilDecay;
+            if (_recoilPitch < 0.002f) _recoilPitch = 0f;
+            if (_recoilKickZ < 0.0005f) _recoilKickZ = 0f;
+
+            _art?.UpdateWindsock(_crosswindMph, Time.unscaledTime);
+            _vfx?.Tick(Time.deltaTime, _cam);
 
             UpdateCamera();
+            if (_art != null && _art.SkyDomeTransform != null && _cam != null)
+            {
+                _art.SkyDomeTransform.position = _cam.transform.position;
+            }
             UpdateScopeCamera(forceEmit: true);
         }
 
@@ -1901,9 +1994,20 @@ namespace StackBAGG.Downrange.WebDemo
             }
 
             float lerpT = 1f - Mathf.Exp(-6f * Time.unscaledDeltaTime);
-            _cam.transform.position = Vector3.Lerp(_cam.transform.position, desiredPos, lerpT);
-            Quaternion targetRot = Quaternion.LookRotation((lookAt - _cam.transform.position).normalized, Vector3.up);
-            _cam.transform.rotation = Quaternion.Slerp(_cam.transform.rotation, targetRot, lerpT);
+            _camBasePos = Vector3.Lerp(_camBasePos, desiredPos, lerpT);
+            Quaternion targetRot = Quaternion.LookRotation((lookAt - _camBasePos).normalized, Vector3.up);
+            _camBaseRot = Quaternion.Slerp(_camBaseRot, targetRot, lerpT);
+
+            if (_cameraMode == CameraMode.Bench)
+            {
+                _cam.transform.position = _camBasePos - (_camBaseRot * Vector3.forward) * _recoilKickZ;
+                _cam.transform.rotation = _camBaseRot * Quaternion.Euler(-_recoilPitch, 0f, 0f);
+            }
+            else
+            {
+                _cam.transform.position = _camBasePos;
+                _cam.transform.rotation = _camBaseRot;
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.6.1";
+  var BUILD_VER = "0.7.0";
   var UNITY_TARGET = "DownRangeSandbox";
 
   // Swallow unrelated browser-injected errors (e.g., Brave/Firefox iOS `__firefox__` WKWebView hooks
@@ -43,6 +43,7 @@
   var soundBtn = document.getElementById("sound-btn");
   var scopeBtn = document.getElementById("scope-btn");
   var toggleScopeDock = document.getElementById("toggle-scope-dock");
+  var toggleSunset = document.getElementById("toggle-sunset");
   var scopeFrame = document.getElementById("scope-frame");
   var scopeBadge = document.getElementById("scope-badge");
   var groupOverlay = document.getElementById("group-overlay");
@@ -92,6 +93,7 @@
     holdZero: false,
     barrierMode: 0,
     scopeEnabled: true,
+    goldenHour: false,
     recoilNs: 5.0,
     audioTag: "Standard"
   };
@@ -482,7 +484,7 @@
 
   function setControlsEnabled(enabled) {
     var items = [
-      fullscreenBtn, scopeBtn, toggleScopeDock, toggleHoldZero, btnFire, btnFire5, btnClear, loadSelect,
+      fullscreenBtn, scopeBtn, toggleScopeDock, toggleSunset, toggleHoldZero, btnFire, btnFire5, btnClear, loadSelect,
       sliderPitch, sliderYaw, sliderWind,
       toggleHot, toggleSlowMo, toggleSup, toggleBrake
     ].concat(zeroButtons, barrierButtons, camButtons);
@@ -681,11 +683,14 @@
     state.slowMo = !!d.slowMo;
     state.suppressor = !!d.suppressor;
     state.muzzleBrake = !!d.muzzleBrake;
+    state.goldenHour = !!d.goldenHour;
 
     setToggleState(toggleHot, state.highHotAir);
     setToggleState(toggleSlowMo, state.slowMo);
     setToggleState(toggleSup, state.suppressor);
     setToggleState(toggleBrake, state.muzzleBrake);
+    setToggleState(toggleSunset, state.goldenHour);
+    toggleSunset.textContent = state.goldenHour ? "Lighting: Golden Hour" : "Lighting: Daylight";
     setActiveZero(d.targetIndex, !!d.isHighArc);
     setActiveCam(d.cameraMode);
   };
@@ -697,6 +702,11 @@
 
   scopeBtn.addEventListener("click", toggleScope);
   toggleScopeDock.addEventListener("click", toggleScope);
+
+  toggleSunset.addEventListener("click", function () {
+    state.goldenHour = !state.goldenHour;
+    sendUnity("JsSetGoldenHour", state.goldenHour ? "1" : "0");
+  });
 
   soundBtn.addEventListener("click", function () {
     soundEnabled = !soundEnabled;

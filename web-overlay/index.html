@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>StackBAGG Down Range — Interactive 3D Ballistics Range</title>
   <meta name="description" content="Mobile- and desktop-ready 3D ballistics physics sandbox powered by the open-source StackBAGG Down Range engine (G1/G7/GS drag, RK4, atmosphere, wind, and recoil). For education and firearm safety.">
-  <link rel="stylesheet" href="/styles.css?v=0.6.1">
+  <link rel="stylesheet" href="/styles.css?v=0.7.0">
 </head>
 <body>
   <header class="top-bar">
@@ -35,6 +35,21 @@
         <div id="group-overlay" class="group-overlay hidden" aria-live="polite" aria-label="Color-coded group comparison"></div>
 
         <div id="scope-frame" class="scope-frame hidden" aria-hidden="true">
+          <svg class="scope-reticle" viewBox="0 0 100 100" aria-hidden="true">
+            <line x1="8" y1="50" x2="43" y2="50" />
+            <line x1="57" y1="50" x2="92" y2="50" />
+            <line x1="50" y1="8" x2="50" y2="43" />
+            <line x1="50" y1="57" x2="50" y2="92" />
+            <circle cx="50" cy="50" r="1.4" />
+            <line x1="25" y1="47.5" x2="25" y2="52.5" />
+            <line x1="36" y1="48.2" x2="36" y2="51.8" />
+            <line x1="64" y1="48.2" x2="64" y2="51.8" />
+            <line x1="75" y1="47.5" x2="75" y2="52.5" />
+            <line x1="47.5" y1="25" x2="52.5" y2="25" />
+            <line x1="48.2" y1="36" x2="51.8" y2="36" />
+            <line x1="48.2" y1="64" x2="51.8" y2="64" />
+            <line x1="47.5" y1="75" x2="52.5" y2="75" />
+          </svg>
           <span id="scope-badge" class="scope-badge">100 yd TARGET</span>
         </div>
 
@@ -159,6 +174,7 @@
             <button class="pill-btn" type="button" data-cam="3" disabled>Follow</button>
           </div>
           <button id="toggle-scope-dock" class="pill-btn active" type="button" aria-pressed="true" disabled>Target Close-Up Scope: ON</button>
+          <button id="toggle-sunset" class="pill-btn" type="button" aria-pressed="false" disabled>Lighting: Daylight</button>
           <p class="legend-line">
             Holes &amp; trails auto-color per load &mdash; switch loads without clearing to compare 5-shot spreads!
           </p>
@@ -170,6 +186,6 @@
     </aside>
   </div>
 
-  <script src="/app.js?v=0.6.1" defer></script>
+  <script src="/app.js?v=0.7.0" defer></script>
 </body>
 </html>

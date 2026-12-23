@@ -200,6 +200,21 @@ a.mode-pill:hover {
   z-index: 5;
 }
 
+.scope-reticle {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.scope-reticle line,
+.scope-reticle circle {
+  stroke: rgba(243, 206, 90, 0.52);
+  stroke-width: 0.7;
+  fill: none;
+}
+
 .scope-frame.hidden,
 .group-overlay.hidden {
   display: none;
