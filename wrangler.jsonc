@@ -3,10 +3,16 @@
 // Cloudflare serves public/ as-is and applies public/_headers.
 {
   "name": "downrange-range-demo",
-  "compatibility_date": "2026-12-01",
+  "compatibility_date": "2026-12-22",
   "assets": {
     "directory": "./public",
     "not_found_handling": "404-page"
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
   },
   "previews": {}
 }
