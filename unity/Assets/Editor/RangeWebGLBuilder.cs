@@ -5,6 +5,7 @@ using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 using StackBAGG.Downrange.WebDemo;
 
@@ -60,12 +61,19 @@ public static class RangeWebGLBuilder
         EditorSceneManager.SaveScene(scene, scenePath);
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(scenePath, true) };
 
+        // Force pure WebGL 2 (OpenGLES3) and disable experimental Emscripten JSPI (-sJSPI=0),
+        // which otherwise wraps invoke_* calls in WebAssembly.Suspending and throws SuspendError
+        // on iOS Safari touch events (touchEventHandlerFunc outside WebAssembly.promising).
+        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.WebGL, false);
+        PlayerSettings.SetGraphicsAPIs(BuildTarget.WebGL, new[] { GraphicsDeviceType.OpenGLES3 });
+        PlayerSettings.WebGL.emscriptenArgs = "-sJSPI=0 -sASYNCIFY=0";
+
         // Configure Unity WebGL for Cloudflare Workers Static Assets:
-        // Gzip + decompressionFallback produces compact *.unityweb files (~6.5 MB total) that work
-        // on every static server without Content-Encoding proxy conflicts.
+        // Gzip + decompressionFallback produces compact *.unityweb files (~6 MB total) that work
+        // on every static host without Content-Encoding proxy conflicts.
         PlayerSettings.companyName = "StackBAGG";
         PlayerSettings.productName = "DownRange3D";
-        PlayerSettings.bundleVersion = "0.1.0";
+        PlayerSettings.bundleVersion = "0.2.0";
         PlayerSettings.defaultWebScreenWidth = 1280;
         PlayerSettings.defaultWebScreenHeight = 720;
         PlayerSettings.runInBackground = true;

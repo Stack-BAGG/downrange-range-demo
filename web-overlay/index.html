@@ -2,52 +2,155 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>StackBAGG Down Range — Interactive 3D Ballistics Range</title>
-  <meta name="description" content="Browser-based 3D ballistics physics sandbox powered by the open-source StackBAGG Down Range engine (G1/G7/GS drag, RK4, atmosphere, wind, and recoil). For education and firearm safety.">
-  <link rel="stylesheet" href="/styles.css">
+  <meta name="description" content="Mobile- and desktop-ready 3D ballistics physics sandbox powered by the open-source StackBAGG Down Range engine (G1/G7/GS drag, RK4, atmosphere, wind, and recoil). For education and firearm safety.">
+  <link rel="stylesheet" href="/styles.css?v=0.2.0">
 </head>
 <body>
   <header class="top-bar">
     <div class="brand-group">
       <a class="brand-link" href="https://stackbagg.com">STACKBAGG</a>
       <span class="divider">/</span>
-      <span class="page-title">Down Range 3D Sandbox</span>
+      <span class="page-title">Range 3D</span>
     </div>
     <nav class="nav-links" aria-label="Related resources">
-      <a href="https://stackbagg.com/pillars/guns/bullet-flight">2D Flight Sim</a>
-      <a href="https://github.com/Stack-BAGG/downrange-ballistics-core" target="_blank" rel="noopener">C++ Core</a>
-      <a href="https://github.com/Stack-BAGG/downrange-ballistics-unity" target="_blank" rel="noopener">Unity UPM</a>
-      <button id="fullscreen-btn" class="btn-ghost" type="button" disabled>Fullscreen</button>
+      <a href="https://stackbagg.com/pillars/guns/bullet-flight">2D Sim</a>
+      <a class="desktop-only" href="https://github.com/Stack-BAGG/downrange-ballistics-core" target="_blank" rel="noopener">C++ Core</a>
+      <a class="desktop-only" href="https://github.com/Stack-BAGG/downrange-ballistics-unity" target="_blank" rel="noopener">Unity UPM</a>
+      <button id="fullscreen-btn" class="btn-ghost" type="button" disabled>Full</button>
     </nav>
   </header>
 
-  <main class="stage-shell">
-    <div id="unity-fullscreen-container" class="stage-frame">
-      <canvas id="unity-canvas" tabindex="-1" aria-label="Interactive 3D ballistics simulation canvas"></canvas>
+  <div class="workspace">
+    <main class="stage-column">
+      <div id="unity-fullscreen-container" class="stage-frame">
+        <canvas id="unity-canvas" tabindex="-1" aria-label="Interactive 3D ballistics simulation canvas"></canvas>
 
-      <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
-        <div class="loading-card">
-          <p class="eyebrow">StackBAGG Open-Source Ballistics</p>
-          <h1>Loading 3D Range&hellip;</h1>
-          <p id="loading-status" class="loading-status">Initializing WebAssembly physics engine</p>
-          <div class="progress-track">
-            <div id="progress-fill" class="progress-fill"></div>
+        <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
+          <div class="loading-card">
+            <p class="eyebrow">StackBAGG Open-Source Ballistics</p>
+            <h1>Loading 3D Range&hellip;</h1>
+            <p id="loading-status" class="loading-status">Initializing WebAssembly physics engine</p>
+            <div class="progress-track">
+              <div id="progress-fill" class="progress-fill"></div>
+            </div>
           </div>
         </div>
+
+        <div id="error-banner" class="error-banner hidden" role="alert"></div>
       </div>
 
-      <div id="error-banner" class="error-banner hidden" role="alert"></div>
-    </div>
-  </main>
+      <section class="telemetry-strip" aria-live="polite" aria-label="Live shot telemetry">
+        <div class="metric-cell">
+          <span class="metric-label">Muzzle / Recoil</span>
+          <span id="metric-muzzle" class="metric-value">2,960 fps &middot; 5.0 N&middot;s</span>
+        </div>
+        <div id="metric-impact-cell" class="metric-cell">
+          <span class="metric-label">Last Impact</span>
+          <span id="metric-impact" class="metric-value">Zeroed 100 yd steel</span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-label">Impact Speed / Energy</span>
+          <span id="metric-terminal" class="metric-value">&mdash;</span>
+        </div>
+        <div class="metric-cell">
+          <span class="metric-label">TOF / Wind Drift</span>
+          <span id="metric-drift" class="metric-value">&mdash;</span>
+        </div>
+      </section>
+    </main>
 
-  <footer class="bottom-bar">
-    <span>
-      <strong>Education &amp; safety simulation only</strong> — nominal catalog physics (`downrange-ballistics-core` v0.1.0), not a real-world aiming or fire-control tool.
-    </span>
-    <span>100% client-side WebAssembly &bull; MIT open source</span>
-  </footer>
+    <aside class="control-dock" aria-label="Range controls">
+      <div class="action-row">
+        <button id="btn-fire" class="btn-fire" type="button" disabled>FIRE</button>
+        <button id="btn-fire5" class="btn-action" type="button" disabled>5-SHOT</button>
+        <button id="btn-clear" class="btn-action" type="button" disabled>CLEAR</button>
+      </div>
 
-  <script src="/app.js" defer></script>
+      <div class="mobile-tabs" role="tablist" aria-label="Control categories">
+        <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="load">Load</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="zero">Zero</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="env">Env</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="view">View</button>
+      </div>
+
+      <div class="dock-panels">
+        <section class="dock-section active" data-panel="load">
+          <h2 class="section-heading">Cartridge &amp; Firearm</h2>
+          <select id="load-select" class="load-select" aria-label="Select ammunition load" disabled>
+            <option value="0">9mm Luger 115 gr FMJ (4.0&quot; Pistol)</option>
+            <option value="1">9mm Luger 124 gr FMJ (4.5&quot; Pistol)</option>
+            <option value="2">.45 ACP 230 gr FMJ (5.0&quot; Pistol)</option>
+            <option value="3">.357 Mag 158 gr JSP (4.0&quot; Revolver)</option>
+            <option value="4">.38 Special 130 gr FMJ (4.0&quot; Revolver)</option>
+            <option value="5">.22 LR 40 gr RN (18.5&quot; Rifle)</option>
+            <option value="6" selected>.223 Rem 55 gr FMJ (16.0&quot; Carbine)</option>
+            <option value="7">.308 Win 150 gr FMJ (22.0&quot; Bolt)</option>
+            <option value="8">6.5 Creedmoor 140 gr Match (22.0&quot; Bolt)</option>
+            <option value="9">7.62x39mm 124 gr FMJ (16.3&quot; Rifle)</option>
+            <option value="10">12 ga 00 Buckshot — 8 pellets (20&quot;)</option>
+            <option value="11">12 ga 1 oz Rifled Slug (20&quot;)</option>
+            <option value="12">12 ga #7.5 Birdshot — sample (28&quot;)</option>
+          </select>
+          <p id="load-meta" class="meta-line">G1 BC 0.269 &middot; 55 gr &middot; 16.0&quot; barrel &middot; Nominal Estimate</p>
+        </section>
+
+        <section class="dock-section" data-panel="zero">
+          <h2 class="section-heading">Zero Target / Safety Arc</h2>
+          <div class="pill-grid five">
+            <button class="pill-btn" type="button" data-zero="0" disabled>25yd</button>
+            <button class="pill-btn active" type="button" data-zero="1" disabled>100yd</button>
+            <button class="pill-btn" type="button" data-zero="2" disabled>300yd</button>
+            <button class="pill-btn" type="button" data-zero="3" disabled>500yd</button>
+            <button class="pill-btn" type="button" data-zero="4" disabled>33&deg; Arc</button>
+          </div>
+          <div class="slider-pair">
+            <label class="slider-row">
+              <span>Elevation <strong id="val-pitch">0.00&deg;</strong></span>
+              <input id="slider-pitch" type="range" min="-1.5" max="35" step="0.05" value="0" disabled>
+            </label>
+            <label class="slider-row">
+              <span>Azimuth <strong id="val-yaw">0.00&deg;</strong></span>
+              <input id="slider-yaw" type="range" min="-12" max="12" step="0.05" value="0" disabled>
+            </label>
+          </div>
+        </section>
+
+        <section class="dock-section" data-panel="env">
+          <h2 class="section-heading">Environment &amp; Mods</h2>
+          <label class="slider-row">
+            <span>Crosswind (+X) <strong id="val-wind">0 mph</strong></span>
+            <input id="slider-wind" type="range" min="0" max="25" step="1" value="0" disabled>
+          </label>
+          <div class="pill-grid two">
+            <button id="toggle-hot" class="pill-btn" type="button" aria-pressed="false" disabled>Denver 5k ft / 86&deg;F</button>
+            <button id="toggle-slowmo" class="pill-btn" type="button" aria-pressed="false" disabled>Slow-Mo 0.15&times;</button>
+            <button id="toggle-sup" class="pill-btn" type="button" aria-pressed="false" disabled>Suppressor</button>
+            <button id="toggle-brake" class="pill-btn" type="button" aria-pressed="false" disabled>Muzzle Brake</button>
+          </div>
+        </section>
+
+        <section class="dock-section" data-panel="view">
+          <h2 class="section-heading">Camera View</h2>
+          <div class="pill-grid four">
+            <button class="pill-btn active" type="button" data-cam="0" disabled>Bench</button>
+            <button class="pill-btn" type="button" data-cam="1" disabled>Side Arc</button>
+            <button class="pill-btn" type="button" data-cam="2" disabled>Target</button>
+            <button class="pill-btn" type="button" data-cam="3" disabled>Follow</button>
+          </div>
+          <p class="legend-line">
+            <span class="swatch gold"></span> Supersonic (&ge; Mach 1)
+            <span class="swatch cyan"></span> Subsonic
+          </p>
+          <p class="disclaimer-line">
+            Educational &amp; firearm safety simulation only (nominal catalog physics, not a fire-control tool). 100% client-side MIT open source.
+          </p>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/app.js?v=0.2.0" defer></script>
 </body>
 </html>

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using UnityEngine;
 using StackBAGG.Downrange;
 
@@ -7,13 +9,20 @@ namespace StackBAGG.Downrange.WebDemo
 {
     /// <summary>
     /// Interactive 3D ballistics range sandbox for range.stackbagg.com.
-    /// Zero external art assets — procedurally builds the range, 25–500 yd AR500 steel targets,
-    /// wind flag, supersonic/subsonic trails, auto-zero solver, and 4 camera views.
+    /// Driven by responsive native HTML/CSS/JS controls via Unity SendMessage + DownrangeBridge.jslib
+    /// for crisp mobile and desktop usability (zero legacy IMGUI).
     /// </summary>
     public class RangeSandboxController : MonoBehaviour
     {
         [Tooltip("Referenced so Unity WebGL retains the Sprites/Default shader for bullet trails.")]
         public Material TrailShaderKeepAlive;
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+        [DllImport("__Internal")]
+        private static extern void Downrange_OnTelemetry(string json);
+#else
+        private static void Downrange_OnTelemetry(string json) { }
+#endif
 
         private enum CameraMode
         {
@@ -41,6 +50,44 @@ namespace StackBAGG.Downrange.WebDemo
             public float FlashTimer;
         }
 
+        [Serializable]
+        private struct TelemetryPayload
+        {
+            public int loadIndex;
+            public string loadLabel;
+            public string firearmLabel;
+            public string dragModel;
+            public double bc;
+            public double weightGr;
+            public double mvFps;
+            public double barrelIn;
+            public double recoilNs;
+            public double recoilJ;
+            public string audioTag;
+            public int targetIndex;
+            public bool isHighArc;
+            public float pitchDeg;
+            public float yawDeg;
+            public float crosswindMph;
+            public bool highHotAir;
+            public bool suppressor;
+            public bool muzzleBrake;
+            public bool slowMo;
+            public int cameraMode;
+            public string shotSummary;
+            public string impactSummary;
+            public bool hasHit;
+            public bool hitSteel;
+            public string hitTarget;
+            public double hitDistYd;
+            public double hitTofS;
+            public double hitSpeedFps;
+            public double hitEnergyFtLb;
+            public double hitEnergyJ;
+            public string hitOutcome;
+            public double hitDriftIn;
+        }
+
         private BallisticWorld _world;
         private FirearmEmitter _emitter;
         private Camera _cam;
@@ -52,8 +99,8 @@ namespace StackBAGG.Downrange.WebDemo
 
         private int _selectedLoad;
         private int _selectedTargetIndex = 1; // 100 yd steel default
+        private bool _isHighArc;
         private CameraMode _cameraMode = CameraMode.Bench;
-        private bool _hudVisible = true;
 
         private bool _highHotAir;
         private float _crosswindMph;
@@ -74,22 +121,18 @@ namespace StackBAGG.Downrange.WebDemo
         private Vector3 _trackedPosition = new Vector3(0f, 1.524f, 0f);
         private bool _hasTrackedProjectile;
 
-        private string _shotSummary = "Zeroed on 100 yd AR500 steel. Press FIRE to launch a round.";
-        private string _impactSummary = "Tip: Try Side Arc + Slow-Mo, or add 15 mph crosswind to see real drag & drift.";
-
-        private GUIStyle _panelStyle;
-        private GUIStyle _titleStyle;
-        private GUIStyle _labelStyle;
-        private GUIStyle _mutedStyle;
-        private GUIStyle _telemetryStyle;
-        private GUIStyle _buttonStyle;
-        private GUIStyle _activeButtonStyle;
-        private GUIStyle _fireButtonStyle;
-        private Texture2D _panelTex;
-        private Texture2D _btnTex;
-        private Texture2D _btnActiveTex;
-        private Texture2D _fireTex;
-        private bool _stylesReady;
+        private string _shotSummary = "Zeroed on 100 yd AR500 steel. Tap FIRE to launch a round.";
+        private string _impactSummary = "Try Side Arc + Slow-Mo, or add 15 mph crosswind to watch wind drift.";
+        private bool _hasHit;
+        private bool _hitSteel;
+        private string _hitTarget = "";
+        private double _hitDistYd;
+        private double _hitTofS;
+        private double _hitSpeedFps;
+        private double _hitEnergyFtLb;
+        private double _hitEnergyJ;
+        private string _hitOutcome = "";
+        private double _hitDriftIn;
 
         private static readonly Color GoldSupersonic = new Color(0.95f, 0.78f, 0.28f, 1f);
         private static readonly Color CyanSubsonic = new Color(0.40f, 0.82f, 0.98f, 0.85f);
@@ -99,16 +142,119 @@ namespace StackBAGG.Downrange.WebDemo
             BuildPresets();
             BuildProceduralRange();
             SetupSimulation();
-            SelectLoad(6, autoZero: true); // Start with .223 Rem 55 gr FMJ zeroed on 100 yd steel
+            SelectLoad(6, autoZero: true); // .223 Rem 55 gr FMJ zeroed on 100 yd steel
         }
 
-        private void OnDestroy()
+        // ===== Public JS SendMessage Entrypoints =====
+
+        public void JsSelectLoad(string indexStr)
         {
-            if (_panelTex != null) Destroy(_panelTex);
-            if (_btnTex != null) Destroy(_btnTex);
-            if (_btnActiveTex != null) Destroy(_btnActiveTex);
-            if (_fireTex != null) Destroy(_fireTex);
+            if (int.TryParse(indexStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
+            {
+                SelectLoad(idx, autoZero: true);
+            }
         }
+
+        public void JsZeroTarget(string targetIdxStr)
+        {
+            if (!int.TryParse(targetIdxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx)) return;
+            if (idx == 4)
+            {
+                SetHighAngleSafetyArc();
+            }
+            else
+            {
+                ZeroToTarget(idx);
+            }
+        }
+
+        public void JsSetPitch(string degStr)
+        {
+            if (float.TryParse(degStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float deg))
+            {
+                _pitchDeg = Mathf.Clamp(deg, -1.5f, 35f);
+                _isHighArc = _pitchDeg >= 20f;
+                ApplyRuntimeConfig();
+                EmitTelemetry();
+            }
+        }
+
+        public void JsSetYaw(string degStr)
+        {
+            if (float.TryParse(degStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float deg))
+            {
+                _yawDeg = Mathf.Clamp(deg, -12f, 12f);
+                ApplyRuntimeConfig();
+                EmitTelemetry();
+            }
+        }
+
+        public void JsSetCrosswind(string mphStr)
+        {
+            if (float.TryParse(mphStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float mph))
+            {
+                _crosswindMph = Mathf.Clamp(Mathf.Round(mph), 0f, 25f);
+                ApplyRuntimeConfig();
+                EmitTelemetry();
+            }
+        }
+
+        public void JsSetHighHotAir(string flagStr)
+        {
+            _highHotAir = ParseBool(flagStr);
+            ApplyRuntimeConfig();
+            EmitTelemetry();
+        }
+
+        public void JsSetSuppressor(string flagStr)
+        {
+            _suppressor = ParseBool(flagStr);
+            ApplyRuntimeConfig();
+            EmitTelemetry();
+        }
+
+        public void JsSetMuzzleBrake(string flagStr)
+        {
+            _muzzleBrake = ParseBool(flagStr);
+            ApplyRuntimeConfig();
+            EmitTelemetry();
+        }
+
+        public void JsSetSlowMo(string flagStr)
+        {
+            _slowMo = ParseBool(flagStr);
+            ApplyRuntimeConfig();
+            EmitTelemetry();
+        }
+
+        public void JsSetCameraMode(string modeIdxStr)
+        {
+            if (int.TryParse(modeIdxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int m))
+            {
+                _cameraMode = (CameraMode)Mathf.Clamp(m, 0, 3);
+                EmitTelemetry();
+            }
+        }
+
+        public void JsFire(string countStr)
+        {
+            int count = 1;
+            if (int.TryParse(countStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+            {
+                count = Mathf.Clamp(parsed, 1, 10);
+            }
+            FireShots(count);
+        }
+
+        public void JsClear(string unused)
+        {
+            ClearRange();
+        }
+
+        private static bool ParseBool(string s) =>
+            s == "1" || string.Equals(s, "true", StringComparison.OrdinalIgnoreCase);
+
+        // ===== Catalog & Procedural Range =====
 
         private void BuildPresets()
         {
@@ -185,7 +331,7 @@ namespace StackBAGG.Downrange.WebDemo
                 : Shader.Find("Sprites/Default");
             _trailMaterial = new Material(trailShader != null ? trailShader : Shader.Find("Unlit/Color"));
 
-            // Range floor (0 to 560 m)
+            // Range floor
             GameObject ground = CreateRangeBox("RangeFloor", new Vector3(0f, -0.5f, 275f), new Vector3(90f, 1f, 600f), new Color(0.22f, 0.27f, 0.20f));
             ground.AddComponent<BallisticSurface>().Preset = SurfacePreset.DirtBerm;
 
@@ -193,29 +339,29 @@ namespace StackBAGG.Downrange.WebDemo
             GameObject lane = CreateRangeBox("RangeLane", new Vector3(0f, 0.01f, 255f), new Vector3(14f, 0.02f, 520f), new Color(0.32f, 0.30f, 0.26f), withCollider: false);
             lane.isStatic = true;
 
-            // Side berms for visual framing
-            CreateRangeBox("SideBermLeft", new Vector3(-24f, 2.5f, 260f), new Vector3(10f, 5f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: false);
-            CreateRangeBox("SideBermRight", new Vector3(24f, 2.5f, 260f), new Vector3(10f, 5f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: false);
+            // Side berms
+            CreateRangeBox("SideBermLeft", new Vector3(-22f, 2.5f, 260f), new Vector3(10f, 5f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: false);
+            CreateRangeBox("SideBermRight", new Vector3(22f, 2.5f, 260f), new Vector3(10f, 5f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: false);
 
-            // Backstop berm at 550 yd (~503 m)
+            // Backstop berm at 550 yd
             GameObject berm = CreateRangeBox("BackstopBerm", new Vector3(0f, 12f, 512f), new Vector3(90f, 24f, 18f), new Color(0.38f, 0.30f, 0.22f));
             berm.AddComponent<BallisticSurface>().Preset = SurfacePreset.DirtBerm;
 
-            // Shooting bench visual reference
+            // Shooting bench
             CreateRangeBox("ShootingBench", new Vector3(0f, 0.55f, 0.4f), new Vector3(1.6f, 1.1f, 1.2f), new Color(0.26f, 0.22f, 0.18f), withCollider: false);
 
-            // White yardage lane strips at 25, 50, 100, 200, 300, 500 yd
+            // White yardage strips
             int[] stripYards = { 25, 50, 100, 200, 300, 500 };
             for (int i = 0; i < stripYards.Length; i++)
             {
                 float z = stripYards[i] * (float)BallisticMath.MetersPerYard;
-                CreateRangeBox($"YardStrip_{stripYards[i]}yd", new Vector3(0f, 0.025f, z), new Vector3(14f, 0.015f, 0.22f), new Color(0.75f, 0.75f, 0.72f), withCollider: false);
+                CreateRangeBox($"YardStrip_{stripYards[i]}yd", new Vector3(0f, 0.025f, z), new Vector3(14f, 0.015f, 0.25f), new Color(0.78f, 0.78f, 0.74f), withCollider: false);
             }
 
             // AR500 Steel targets at 25, 100, 300, 500 yd
             int[] targetYards = { 25, 100, 300, 500 };
-            float[] targetXs = { -2.2f, 0.0f, 3.2f, -3.5f };
-            float[] plateSizes = { 0.45f, 0.55f, 0.85f, 1.20f };
+            float[] targetXs = { -1.9f, 0.0f, 2.9f, -3.2f };
+            float[] plateSizes = { 0.48f, 0.60f, 0.92f, 1.30f };
             Color[] plateColors =
             {
                 new Color(0.95f, 0.44f, 0.14f),
@@ -235,7 +381,6 @@ namespace StackBAGG.Downrange.WebDemo
                 GameObject plate = CreateRangeBox($"AR500_{targetYards[i]}yd", pos, new Vector3(sz, sz * 1.15f, 0.08f), plateColors[i]);
                 plate.AddComponent<BallisticSurface>().Preset = SurfacePreset.Ar500Steel;
 
-                // Steel post stand
                 CreateRangeBox($"Post_{targetYards[i]}yd", new Vector3(x, 0.76f, z + 0.09f), new Vector3(0.09f, 1.52f, 0.09f), new Color(0.18f, 0.20f, 0.24f), withCollider: false);
 
                 _targets[i] = new TargetStation
@@ -248,15 +393,15 @@ namespace StackBAGG.Downrange.WebDemo
                 };
             }
 
-            // Wind flag at 50 yd on the right edge of the lane
+            // Animated wind flag at 50 yd
             float flagZ = 50f * (float)BallisticMath.MetersPerYard;
-            CreateRangeBox("WindFlagPole", new Vector3(6.2f, 2.2f, flagZ), new Vector3(0.08f, 4.4f, 0.08f), new Color(0.75f, 0.78f, 0.82f), withCollider: false);
+            CreateRangeBox("WindFlagPole", new Vector3(5.6f, 2.2f, flagZ), new Vector3(0.09f, 4.4f, 0.09f), new Color(0.75f, 0.78f, 0.82f), withCollider: false);
             GameObject pivot = new GameObject("WindFlagPivot");
-            pivot.transform.position = new Vector3(6.2f, 4.25f, flagZ);
+            pivot.transform.position = new Vector3(5.6f, 4.25f, flagZ);
             _windFlagPivot = pivot.transform;
-            GameObject ribbon = CreateRangeBox("WindFlagRibbon", Vector3.zero, new Vector3(0.05f, 1.6f, 0.35f), new Color(0.92f, 0.20f, 0.18f), withCollider: false);
+            GameObject ribbon = CreateRangeBox("WindFlagRibbon", Vector3.zero, new Vector3(0.06f, 1.7f, 0.38f), new Color(0.94f, 0.22f, 0.20f), withCollider: false);
             ribbon.transform.SetParent(_windFlagPivot, false);
-            ribbon.transform.localPosition = new Vector3(0f, -0.8f, 0f);
+            ribbon.transform.localPosition = new Vector3(0f, -0.85f, 0f);
 
             // Configure main camera
             _cam = Camera.main;
@@ -301,7 +446,7 @@ namespace StackBAGG.Downrange.WebDemo
             _world.OnTransonicCrossing += HandleTransonic;
 
             GameObject emitterGo = new GameObject("MuzzleEmitter");
-            emitterGo.transform.position = new Vector3(0f, 1.524f, 0f); // 5 ft muzzle height
+            emitterGo.transform.position = new Vector3(0f, 1.524f, 0f);
             _emitter = emitterGo.AddComponent<FirearmEmitter>();
             _emitter.World = _world;
             _emitter.Firearm = ScriptableObject.CreateInstance<FirearmProfile>();
@@ -310,12 +455,16 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void SelectLoad(int index, bool autoZero)
         {
-            _selectedLoad = (index + _presets.Count) % _presets.Count;
+            _selectedLoad = ((index % _presets.Count) + _presets.Count) % _presets.Count;
             ApplyRuntimeConfig();
             if (autoZero)
             {
                 int targetIdx = _presets[_selectedLoad].Ammo.DragModel == DragModel.GS ? 0 : _selectedTargetIndex;
                 ZeroToTarget(targetIdx);
+            }
+            else
+            {
+                EmitTelemetry();
             }
         }
 
@@ -370,14 +519,13 @@ namespace StackBAGG.Downrange.WebDemo
         private void ZeroToTarget(int targetIdx)
         {
             _selectedTargetIndex = Mathf.Clamp(targetIdx, 0, _targets.Length - 1);
+            _isHighArc = false;
             TargetStation target = _targets[_selectedTargetIndex];
             Vector3 muzzle = _emitter.transform.position;
             Vector3 toTarget = target.Position - muzzle;
 
             _yawDeg = Mathf.Atan2(toTarget.x, toTarget.z) * Mathf.Rad2Deg;
 
-            // Solve elevation angle in calm sea-level air via 16-step bisection so user immediately
-            // observes wind drift & altitude shifts when toggling environmental sliders.
             EffectiveShot shot = _emitter.ResolveCurrentShot();
             EnvironmentSpec calm = EnvironmentSpec.SeaLevel;
             double targetDistHoriz = Math.Sqrt(toTarget.x * toTarget.x + toTarget.z * toTarget.z);
@@ -391,16 +539,19 @@ namespace StackBAGG.Downrange.WebDemo
             }
             _pitchDeg = (float)(0.5 * (lo + hi));
             ApplyRuntimeConfig();
-            _shotSummary = $"Zeroed {_presets[_selectedLoad].Label} on {target.Yards} yd steel ({_pitchDeg:F2} deg elev).";
+            _shotSummary = $"Zeroed {_presets[_selectedLoad].Label} on {target.Yards} yd steel ({_pitchDeg:F2}° elev).";
+            EmitTelemetry();
         }
 
         private void SetHighAngleSafetyArc()
         {
             _yawDeg = 0f;
             _pitchDeg = 33f;
+            _isHighArc = true;
             _cameraMode = CameraMode.SideArc;
             ApplyRuntimeConfig();
-            _shotSummary = $"33 deg max-range safety arc set for {_presets[_selectedLoad].Label}. Press FIRE!";
+            _shotSummary = $"33° max-range safety arc ready for {_presets[_selectedLoad].Label}. Tap FIRE!";
+            EmitTelemetry();
         }
 
         private static double EvaluateHeightAtRange(in EffectiveShot shot, in EnvironmentSpec env, double muzzleY, double elevDeg, double rangeM)
@@ -461,10 +612,10 @@ namespace StackBAGG.Downrange.WebDemo
             }
 
             double mvFps = fullShot.MuzzleVelocityMps / BallisticMath.MetersPerFoot;
-            string groupLabel = count > 1 ? $"{count}-shot group" : "Shot";
+            string groupLabel = count > 1 ? $"{count}-shot group" : "Fired";
             _shotSummary =
-                $"{groupLabel}: {mvFps:F0} fps | Barrel {fullShot.EffectiveBarrelIn:F1} in | " +
-                $"Recoil {fullShot.Recoil.ImpulseNs:F2} N*s ({fullShot.Recoil.EnergyJ:F1} J) | {fullShot.AudioTag}";
+                $"{groupLabel}: {mvFps:F0} fps | Recoil {fullShot.Recoil.ImpulseNs:F2} N·s ({fullShot.Recoil.EnergyJ:F1} J) | {fullShot.AudioTag}";
+            EmitTelemetry();
         }
 
         private void HandleSegment(int id, Vector3 from, Vector3 to)
@@ -489,8 +640,8 @@ namespace StackBAGG.Downrange.WebDemo
 
                 GameObject go = new GameObject($"Trail_{id}");
                 lr = go.AddComponent<LineRenderer>();
-                lr.startWidth = 0.055f;
-                lr.endWidth = 0.025f;
+                lr.startWidth = 0.06f;
+                lr.endWidth = 0.028f;
                 lr.material = _trailMaterial;
                 lr.startColor = GoldSupersonic;
                 lr.endColor = GoldSupersonic;
@@ -520,28 +671,39 @@ namespace StackBAGG.Downrange.WebDemo
             double energyJ = evt.Impact.ImpactEnergyJ;
             double energyFtLb = energyJ * 0.737562;
 
-            // Compute lateral deviation from aimed target X if hitting near a target
             TargetStation sel = _targets[_selectedTargetIndex];
             double driftIn = (evt.Point.x - sel.Position.x) / BallisticMath.MetersPerInch;
+            bool isSteel = evt.Collider != null && evt.Collider.name.StartsWith("AR500_");
+
+            _hasHit = true;
+            _hitSteel = isSteel;
+            _hitTarget = evt.Collider != null ? evt.Collider.name : "Range";
+            _hitDistYd = distYd;
+            _hitTofS = evt.StateAtImpact.TimeS;
+            _hitSpeedFps = fps;
+            _hitEnergyFtLb = energyFtLb;
+            _hitEnergyJ = energyJ;
+            _hitOutcome = evt.Impact.Outcome.ToString();
+            _hitDriftIn = driftIn;
 
             _impactSummary =
-                $"Hit {evt.Collider.name} @ {distYd:F1} yd | TOF {evt.StateAtImpact.TimeS:F2} s | " +
-                $"{fps:F0} fps | {energyFtLb:F0} ft-lb ({energyJ:F0} J) | {evt.Impact.Outcome}";
+                $"Hit {_hitTarget} @ {distYd:F1} yd | {evt.StateAtImpact.TimeS:F2}s | {fps:F0} fps | {energyFtLb:F0} ft-lb | {_hitOutcome}";
 
-            if (evt.Collider != null && evt.Collider.name.StartsWith("AR500_"))
+            if (isSteel)
             {
-                _impactSummary += $" | X-offset {driftIn:+0.0;-0.0;0.0} in";
+                _impactSummary += $" | X {driftIn:+0.0;-0.0;0.0} in";
                 for (int i = 0; i < _targets.Length; i++)
                 {
                     if (_targets[i].PlateRenderer != null && _targets[i].PlateRenderer.gameObject == evt.Collider.gameObject)
                     {
-                        _targets[i].FlashTimer = 0.4f;
+                        _targets[i].FlashTimer = 0.45f;
                         break;
                     }
                 }
             }
 
-            SpawnImpactMarker(evt.Point, evt.Collider != null && evt.Collider.name.StartsWith("AR500_"));
+            SpawnImpactMarker(evt.Point, isSteel);
+            EmitTelemetry();
         }
 
         private void SpawnImpactMarker(Vector3 point, bool isSteelHit)
@@ -556,7 +718,7 @@ namespace StackBAGG.Downrange.WebDemo
             Collider col = dot.GetComponent<Collider>();
             if (col != null) Destroy(col);
             dot.transform.position = point;
-            dot.transform.localScale = Vector3.one * (isSteelHit ? 0.10f : 0.24f);
+            dot.transform.localScale = Vector3.one * (isSteelHit ? 0.11f : 0.26f);
             Renderer r = dot.GetComponent<Renderer>();
             if (r != null)
             {
@@ -582,12 +744,57 @@ namespace StackBAGG.Downrange.WebDemo
                 if (m != null) Destroy(m);
             }
             _hasTrackedProjectile = false;
+            _hasHit = false;
+            _hitSteel = false;
             _impactSummary = "Range cleared.";
+            EmitTelemetry();
+        }
+
+        private void EmitTelemetry()
+        {
+            LoadPreset cur = _presets[_selectedLoad];
+            EffectiveShot eff = _emitter.ResolveCurrentShot();
+            TelemetryPayload payload = new TelemetryPayload
+            {
+                loadIndex = _selectedLoad,
+                loadLabel = cur.Label,
+                firearmLabel = cur.FirearmLabel,
+                dragModel = cur.Ammo.DragModel.ToString(),
+                bc = cur.Ammo.BcImperial,
+                weightGr = cur.Ammo.BulletWeightGr,
+                mvFps = eff.MuzzleVelocityMps / BallisticMath.MetersPerFoot,
+                barrelIn = eff.EffectiveBarrelIn,
+                recoilNs = eff.Recoil.ImpulseNs,
+                recoilJ = eff.Recoil.EnergyJ,
+                audioTag = eff.AudioTag.ToString(),
+                targetIndex = _selectedTargetIndex,
+                isHighArc = _isHighArc,
+                pitchDeg = _pitchDeg,
+                yawDeg = _yawDeg,
+                crosswindMph = _crosswindMph,
+                highHotAir = _highHotAir,
+                suppressor = _suppressor,
+                muzzleBrake = _muzzleBrake,
+                slowMo = _slowMo,
+                cameraMode = (int)_cameraMode,
+                shotSummary = _shotSummary,
+                impactSummary = _impactSummary,
+                hasHit = _hasHit,
+                hitSteel = _hitSteel,
+                hitTarget = _hitTarget,
+                hitDistYd = _hitDistYd,
+                hitTofS = _hitTofS,
+                hitSpeedFps = _hitSpeedFps,
+                hitEnergyFtLb = _hitEnergyFtLb,
+                hitEnergyJ = _hitEnergyJ,
+                hitOutcome = _hitOutcome,
+                hitDriftIn = _hitDriftIn
+            };
+            Downrange_OnTelemetry(JsonUtility.ToJson(payload));
         }
 
         private void Update()
         {
-            // Animate steel target hit flashes
             if (_targets != null)
             {
                 float dt = Time.unscaledDeltaTime;
@@ -596,7 +803,7 @@ namespace StackBAGG.Downrange.WebDemo
                     if (_targets[i].FlashTimer > 0f)
                     {
                         _targets[i].FlashTimer = Mathf.Max(0f, _targets[i].FlashTimer - dt);
-                        float t = _targets[i].FlashTimer / 0.4f;
+                        float t = _targets[i].FlashTimer / 0.45f;
                         if (_targets[i].PlateRenderer != null)
                         {
                             _targets[i].PlateRenderer.material.color = Color.Lerp(_targets[i].BaseColor, Color.white, t);
@@ -605,7 +812,6 @@ namespace StackBAGG.Downrange.WebDemo
                 }
             }
 
-            // Subtle wind flag flutter
             if (_windFlagPivot != null && _crosswindMph > 0.5f)
             {
                 float baseBend = Mathf.Clamp(_crosswindMph * 3.2f, 0f, 82f);
@@ -619,16 +825,21 @@ namespace StackBAGG.Downrange.WebDemo
         private void UpdateCamera()
         {
             if (_cam == null) return;
+
+            // Adapt vertical FOV cleanly on portrait mobile screens so steel targets & wind flag stay framed.
+            float aspect = Screen.height > 0 ? (float)Screen.width / Screen.height : 1.77f;
+            _cam.fieldOfView = aspect < 1.0f ? Mathf.Clamp(72f - (aspect - 0.5f) * 28f, 58f, 78f) : 54f;
+
             Vector3 desiredPos;
             Vector3 lookAt;
 
             switch (_cameraMode)
             {
                 case CameraMode.SideArc:
-                    float zFocus = _pitchDeg > 12f ? 300f : Mathf.Max(60f, _targets[_selectedTargetIndex].Position.z * 0.55f);
-                    float distOut = _pitchDeg > 12f ? 420f : Mathf.Max(65f, _targets[_selectedTargetIndex].Position.z * 0.65f);
-                    desiredPos = new Vector3(-distOut, _pitchDeg > 12f ? 110f : 22f, zFocus);
-                    lookAt = new Vector3(0f, _pitchDeg > 12f ? 55f : 4f, zFocus);
+                    float zFocus = _isHighArc ? 300f : Mathf.Max(60f, _targets[_selectedTargetIndex].Position.z * 0.55f);
+                    float distOut = _isHighArc ? 440f : Mathf.Max(68f, _targets[_selectedTargetIndex].Position.z * 0.68f);
+                    desiredPos = new Vector3(-distOut, _isHighArc ? 115f : 22f, zFocus);
+                    lookAt = new Vector3(0f, _isHighArc ? 55f : 4f, zFocus);
                     break;
 
                 case CameraMode.TargetSpotter:
@@ -660,181 +871,6 @@ namespace StackBAGG.Downrange.WebDemo
             _cam.transform.position = Vector3.Lerp(_cam.transform.position, desiredPos, lerpT);
             Quaternion targetRot = Quaternion.LookRotation((lookAt - _cam.transform.position).normalized, Vector3.up);
             _cam.transform.rotation = Quaternion.Slerp(_cam.transform.rotation, targetRot, lerpT);
-        }
-
-        private void EnsureStyles()
-        {
-            if (_stylesReady) return;
-            _stylesReady = true;
-
-            _panelTex = MakeTex(new Color(0.06f, 0.09f, 0.15f, 0.88f));
-            _btnTex = MakeTex(new Color(0.14f, 0.19f, 0.29f, 0.95f));
-            _btnActiveTex = MakeTex(new Color(0.83f, 0.68f, 0.21f, 0.95f));
-            _fireTex = MakeTex(new Color(0.84f, 0.34f, 0.12f, 0.98f));
-
-            _panelStyle = new GUIStyle(GUI.skin.box);
-            _panelStyle.normal.background = _panelTex;
-            _panelStyle.padding = new RectOffset(12, 12, 10, 10);
-
-            _titleStyle = new GUIStyle(GUI.skin.label);
-            _titleStyle.fontStyle = FontStyle.Bold;
-            _titleStyle.fontSize = 14;
-            _titleStyle.normal.textColor = new Color(0.95f, 0.80f, 0.35f);
-
-            _labelStyle = new GUIStyle(GUI.skin.label);
-            _labelStyle.fontSize = 12;
-            _labelStyle.wordWrap = true;
-            _labelStyle.normal.textColor = new Color(0.94f, 0.96f, 0.98f);
-
-            _mutedStyle = new GUIStyle(GUI.skin.label);
-            _mutedStyle.fontSize = 11;
-            _mutedStyle.wordWrap = true;
-            _mutedStyle.normal.textColor = new Color(0.66f, 0.74f, 0.84f);
-
-            _telemetryStyle = new GUIStyle(GUI.skin.label);
-            _telemetryStyle.fontSize = 11;
-            _telemetryStyle.wordWrap = true;
-            _telemetryStyle.normal.textColor = new Color(0.55f, 0.90f, 1.0f);
-
-            _buttonStyle = new GUIStyle(GUI.skin.button);
-            _buttonStyle.normal.background = _btnTex;
-            _buttonStyle.hover.background = _btnTex;
-            _buttonStyle.normal.textColor = Color.white;
-            _buttonStyle.hover.textColor = new Color(0.95f, 0.80f, 0.35f);
-            _buttonStyle.fontSize = 12;
-
-            _activeButtonStyle = new GUIStyle(_buttonStyle);
-            _activeButtonStyle.normal.background = _btnActiveTex;
-            _activeButtonStyle.hover.background = _btnActiveTex;
-            _activeButtonStyle.normal.textColor = new Color(0.06f, 0.09f, 0.15f);
-            _activeButtonStyle.hover.textColor = new Color(0.06f, 0.09f, 0.15f);
-            _activeButtonStyle.fontStyle = FontStyle.Bold;
-
-            _fireButtonStyle = new GUIStyle(_buttonStyle);
-            _fireButtonStyle.normal.background = _fireTex;
-            _fireButtonStyle.hover.background = _fireTex;
-            _fireButtonStyle.fontStyle = FontStyle.Bold;
-            _fireButtonStyle.fontSize = 13;
-        }
-
-        private static Texture2D MakeTex(Color col)
-        {
-            Texture2D tex = new Texture2D(1, 1);
-            tex.SetPixel(0, 0, col);
-            tex.Apply();
-            return tex;
-        }
-
-        private void OnGUI()
-        {
-            EnsureStyles();
-
-            if (!_hudVisible)
-            {
-                if (GUI.Button(new Rect(14, 14, 128, 30), "Show Controls", _activeButtonStyle))
-                {
-                    _hudVisible = true;
-                }
-                return;
-            }
-
-            float panelW = Mathf.Min(360f, Screen.width - 24f);
-            float panelH = Mathf.Min(540f, Screen.height - 24f);
-            GUILayout.BeginArea(new Rect(12, 12, panelW, panelH), _panelStyle);
-
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("DOWN RANGE 3D SANDBOX", _titleStyle);
-            if (GUILayout.Button("Hide", _buttonStyle, GUILayout.Width(52)))
-            {
-                _hudVisible = false;
-            }
-            GUILayout.EndHorizontal();
-
-            LoadPreset cur = _presets[_selectedLoad];
-            GUILayout.Label($"{cur.Label}  ({cur.FirearmLabel})", _labelStyle);
-            GUILayout.Label(
-                $"{cur.Ammo.DragModel} BC {cur.Ammo.BcImperial:F3} | {cur.Ammo.BulletWeightGr:F1} gr | Nominal Estimate",
-                _mutedStyle);
-
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("< Prev Load", _buttonStyle)) SelectLoad(_selectedLoad - 1, autoZero: true);
-            if (GUILayout.Button("Next Load >", _buttonStyle)) SelectLoad(_selectedLoad + 1, autoZero: true);
-            GUILayout.EndHorizontal();
-
-            GUILayout.Space(4);
-            GUILayout.Label("Zero Target / Safety Arc:", _mutedStyle);
-            GUILayout.BeginHorizontal();
-            for (int i = 0; i < _targets.Length; i++)
-            {
-                GUIStyle st = (_selectedTargetIndex == i && _pitchDeg < 20f) ? _activeButtonStyle : _buttonStyle;
-                if (GUILayout.Button($"{_targets[i].Yards}yd", st)) ZeroToTarget(i);
-            }
-            if (GUILayout.Button("33° Arc", _pitchDeg >= 20f ? _activeButtonStyle : _buttonStyle))
-            {
-                SetHighAngleSafetyArc();
-            }
-            GUILayout.EndHorizontal();
-
-            GUILayout.Label($"Elevation: {_pitchDeg:F2}°  |  Azimuth: {_yawDeg:F2}°", _mutedStyle);
-            float newPitch = GUILayout.HorizontalSlider(_pitchDeg, -1.5f, 35f);
-            float newYaw = GUILayout.HorizontalSlider(_yawDeg, -12f, 12f);
-            if (!Mathf.Approximately(newPitch, _pitchDeg) || !Mathf.Approximately(newYaw, _yawDeg))
-            {
-                _pitchDeg = newPitch;
-                _yawDeg = newYaw;
-                ApplyRuntimeConfig();
-            }
-
-            GUILayout.Space(4);
-            GUILayout.Label($"Crosswind (+X): {_crosswindMph:F0} mph", _mutedStyle);
-            float newWind = GUILayout.HorizontalSlider(_crosswindMph, 0f, 25f);
-            if (!Mathf.Approximately(newWind, _crosswindMph))
-            {
-                _crosswindMph = Mathf.Round(newWind);
-                ApplyRuntimeConfig();
-            }
-
-            GUILayout.BeginHorizontal();
-            bool nextHot = GUILayout.Toggle(_highHotAir, " Denver 5k ft / 86°F");
-            bool nextSlow = GUILayout.Toggle(_slowMo, " Slow-Mo (0.15x)");
-            GUILayout.EndHorizontal();
-
-            GUILayout.BeginHorizontal();
-            bool nextSup = GUILayout.Toggle(_suppressor, " Suppressor");
-            bool nextBrake = GUILayout.Toggle(_muzzleBrake, " Muzzle Brake");
-            GUILayout.EndHorizontal();
-
-            if (nextHot != _highHotAir || nextSlow != _slowMo || nextSup != _suppressor || nextBrake != _muzzleBrake)
-            {
-                _highHotAir = nextHot;
-                _slowMo = nextSlow;
-                _suppressor = nextSup;
-                _muzzleBrake = nextBrake;
-                ApplyRuntimeConfig();
-            }
-
-            GUILayout.Space(4);
-            GUILayout.Label("Camera View:", _mutedStyle);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Bench", _cameraMode == CameraMode.Bench ? _activeButtonStyle : _buttonStyle)) _cameraMode = CameraMode.Bench;
-            if (GUILayout.Button("Side Arc", _cameraMode == CameraMode.SideArc ? _activeButtonStyle : _buttonStyle)) _cameraMode = CameraMode.SideArc;
-            if (GUILayout.Button("Target", _cameraMode == CameraMode.TargetSpotter ? _activeButtonStyle : _buttonStyle)) _cameraMode = CameraMode.TargetSpotter;
-            if (GUILayout.Button("Follow", _cameraMode == CameraMode.FollowShot ? _activeButtonStyle : _buttonStyle)) _cameraMode = CameraMode.FollowShot;
-            GUILayout.EndHorizontal();
-
-            GUILayout.Space(6);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("FIRE", _fireButtonStyle, GUILayout.Height(34))) FireShots(1);
-            if (GUILayout.Button("5-SHOT", _buttonStyle, GUILayout.Height(34), GUILayout.Width(76))) FireShots(5);
-            if (GUILayout.Button("CLEAR", _buttonStyle, GUILayout.Height(34), GUILayout.Width(68))) ClearRange();
-            GUILayout.EndHorizontal();
-
-            GUILayout.Space(6);
-            GUILayout.Label(_shotSummary, _labelStyle);
-            GUILayout.Label(_impactSummary, _telemetryStyle);
-            GUILayout.Label("Trails: Gold = Supersonic (Mach >= 1) | Blue = Subsonic", _mutedStyle);
-
-            GUILayout.EndArea();
         }
     }
 }
