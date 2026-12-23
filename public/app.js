@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.5.0";
+  var BUILD_VER = "0.6.0";
   var UNITY_TARGET = "DownRangeSandbox";
 
   var canvas = document.getElementById("unity-canvas");
@@ -15,12 +15,15 @@
   var toggleScopeDock = document.getElementById("toggle-scope-dock");
   var scopeFrame = document.getElementById("scope-frame");
   var scopeBadge = document.getElementById("scope-badge");
+  var groupOverlay = document.getElementById("group-overlay");
 
   var btnFire = document.getElementById("btn-fire");
   var btnFire5 = document.getElementById("btn-fire5");
   var btnClear = document.getElementById("btn-clear");
   var loadSelect = document.getElementById("load-select");
-  var loadMeta = document.getElementById("load-meta");
+  var loadColorDot = document.getElementById("load-color-dot");
+  var loadMetaText = document.getElementById("load-meta-text");
+  var toggleHoldZero = document.getElementById("toggle-hold-zero");
 
   var sliderPitch = document.getElementById("slider-pitch");
   var sliderYaw = document.getElementById("slider-yaw");
@@ -41,6 +44,7 @@
   var metricDrift = document.getElementById("metric-drift");
 
   var zeroButtons = Array.prototype.slice.call(document.querySelectorAll("[data-zero]"));
+  var barrierButtons = Array.prototype.slice.call(document.querySelectorAll("[data-barrier]"));
   var camButtons = Array.prototype.slice.call(document.querySelectorAll("[data-cam]"));
   var tabButtons = Array.prototype.slice.call(document.querySelectorAll(".tab-btn"));
   var dockSections = Array.prototype.slice.call(document.querySelectorAll(".dock-section"));
@@ -55,6 +59,8 @@
     slowMo: false,
     suppressor: false,
     muzzleBrake: false,
+    holdZero: false,
+    barrierMode: 0,
     scopeEnabled: true,
     recoilNs: 5.0,
     audioTag: "Standard"
@@ -355,6 +361,26 @@
       });
     }
 
+    function playWoodCrack() {
+      withReadyContext(false, function (c) {
+        var now = c.currentTime + 0.004;
+        var src = c.createBufferSource();
+        src.buffer = noiseBuffer;
+        var bp = c.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(680, now);
+        bp.Q.setValueAtTime(1.8, now);
+        var g = c.createGain();
+        g.gain.setValueAtTime(0.46, now);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(masterOut);
+        src.start(now);
+        src.stop(now + 0.1);
+      });
+    }
+
     function unlock() {
       if (!soundEnabled) return;
       ensureContext(true);
@@ -398,6 +424,7 @@
       playGunshot: playGunshot,
       playSteelPing: playSteelPing,
       playPaperPunch: playPaperPunch,
+      playWoodCrack: playWoodCrack,
       playDirtThud: playDirtThud
     };
   })();
@@ -425,10 +452,10 @@
 
   function setControlsEnabled(enabled) {
     var items = [
-      fullscreenBtn, scopeBtn, toggleScopeDock, btnFire, btnFire5, btnClear, loadSelect,
+      fullscreenBtn, scopeBtn, toggleScopeDock, toggleHoldZero, btnFire, btnFire5, btnClear, loadSelect,
       sliderPitch, sliderYaw, sliderWind,
       toggleHot, toggleSlowMo, toggleSup, toggleBrake
-    ].concat(zeroButtons, camButtons);
+    ].concat(zeroButtons, barrierButtons, camButtons);
 
     for (var i = 0; i < items.length; i++) {
       if (items[i]) items[i].disabled = !enabled;
@@ -453,6 +480,52 @@
       var idx = Number(camButtons[i].getAttribute("data-cam"));
       camButtons[i].classList.toggle("active", idx === mode);
     }
+  }
+
+  function setActiveBarrier(mode) {
+    for (var i = 0; i < barrierButtons.length; i++) {
+      var idx = Number(barrierButtons[i].getAttribute("data-barrier"));
+      barrierButtons[i].classList.toggle("active", idx === mode);
+    }
+  }
+
+  function renderGroupOverlay(groups, holdZeroOn) {
+    if (!groups || !groups.length) {
+      groupOverlay.classList.add("hidden");
+      groupOverlay.textContent = "";
+      return;
+    }
+
+    groupOverlay.textContent = "";
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i];
+      var chip = document.createElement("div");
+      chip.className = "group-chip";
+
+      var dot = document.createElement("span");
+      dot.className = "group-dot";
+      dot.style.backgroundColor = g.colorHex || "#dafa46";
+      chip.appendChild(dot);
+
+      var nameEl = document.createElement("strong");
+      nameEl.textContent = g.shortLabel + " (" + g.count + ")";
+      chip.appendChild(nameEl);
+
+      var statEl = document.createElement("span");
+      statEl.className = "group-stat-muted";
+      var txt = g.count >= 2
+        ? Number(g.spreadIn).toFixed(1) + "\" \u00b7 " + Number(g.spreadMoa).toFixed(1) + " MOA"
+        : "1 hit";
+      if (holdZeroOn || Math.abs(g.meanYIn) >= 2.0 || Math.abs(g.meanXIn) >= 2.0) {
+        var yArrow = g.meanYIn >= 0 ? "\u2191" : "\u2193";
+        txt += " " + yArrow + Math.abs(g.meanYIn).toFixed(1) + "\"";
+      }
+      statEl.textContent = txt;
+      chip.appendChild(statEl);
+
+      groupOverlay.appendChild(chip);
+    }
+    groupOverlay.classList.remove("hidden");
   }
 
   function cancelBurst() {
@@ -483,7 +556,10 @@
     state.recoilNs = typeof d.recoilNs === "number" ? d.recoilNs : 5.0;
     state.audioTag = d.audioTag || "Standard";
 
-    loadMeta.textContent =
+    if (loadColorDot && d.currentLoadColorHex) {
+      loadColorDot.style.backgroundColor = d.currentLoadColorHex;
+    }
+    loadMetaText.textContent =
       d.dragModel + " BC " + Number(d.bc).toFixed(3) +
       " \u00b7 " + Number(d.weightGr).toFixed(1) + " gr" +
       " \u00b7 " + Number(d.barrelIn).toFixed(1) + "\" barrel \u00b7 Nominal";
@@ -493,8 +569,13 @@
       Number(d.recoilNs).toFixed(1) + " N\u00b7s (" + Math.round(d.recoilJ) + " J)";
 
     if (d.hasHit) {
-      if (d.hitTargetBoard) {
-        metricImpact.textContent = d.hitRing + " (" + Number(d.hitRadiusIn).toFixed(1) + "\" off) \u00b7 " + d.hitTarget;
+      if (d.hitBarrier) {
+        metricImpact.textContent = d.piercedBarrier
+          ? "PIERCED " + d.hitBarrierName + " (" + Math.round(d.barrierRetainedPct) + "% E)"
+          : "STOPPED by " + d.hitBarrierName;
+      } else if (d.hitTargetBoard) {
+        var prefix = d.piercedBarrier && d.hitBarrierName ? "Thru " + d.hitBarrierName + " \u2192 " : "";
+        metricImpact.textContent = prefix + d.hitRing + " (" + Number(d.hitRadiusIn).toFixed(1) + "\" off)";
       } else {
         metricImpact.textContent = d.hitTarget + " @ " + Number(d.hitDistYd).toFixed(1) + " yd";
       }
@@ -505,11 +586,19 @@
       metricDrift.textContent =
         Number(d.hitTofS).toFixed(2) + " s \u00b7 " +
         (d.hitTargetBoard ? driftPrefix + Number(d.hitDriftIn).toFixed(1) + "\" X" : d.hitOutcome);
-      metricImpactCell.classList.toggle("hit-steel", !!d.hitBullseye);
+      metricImpactCell.classList.toggle("hit-steel", !!(d.hitBullseye || (d.hitBarrier && !d.piercedBarrier)));
 
       if (typeof d.impactSeq === "number" && d.impactSeq > lastImpactSeq) {
         lastImpactSeq = d.impactSeq;
-        if (d.hitBullseye) {
+        if (d.hitBarrier) {
+          if (!d.piercedBarrier && d.barrierMode === 3) {
+            RangeAudio.playSteelPing(d.hitDistYd);
+          } else if (d.barrierMode === 2) {
+            RangeAudio.playWoodCrack();
+          } else {
+            RangeAudio.playPaperPunch();
+          }
+        } else if (d.hitBullseye) {
           RangeAudio.playSteelPing(d.hitDistYd);
         } else if (d.hitTargetBoard) {
           RangeAudio.playPaperPunch();
@@ -523,6 +612,16 @@
       metricDrift.textContent = "\u2014";
       metricImpactCell.classList.remove("hit-steel");
     }
+
+    state.holdZero = !!d.holdZero;
+    setToggleState(toggleHoldZero, state.holdZero);
+    toggleHoldZero.textContent = state.holdZero
+      ? "Hold Zero (Compare Drop): ON"
+      : "Hold Zero (Compare Drop): OFF";
+
+    state.barrierMode = typeof d.barrierMode === "number" ? d.barrierMode : 0;
+    setActiveBarrier(state.barrierMode);
+    renderGroupOverlay(d.groups, state.holdZero);
 
     // Sync top-right Picture-in-Picture Target Scope overlay frame
     state.scopeEnabled = !!d.scopeEnabled;
@@ -626,6 +725,17 @@
   zeroButtons.forEach(function (btn) {
     btn.addEventListener("click", function () {
       sendUnity("JsZeroTarget", btn.getAttribute("data-zero"));
+    });
+  });
+
+  toggleHoldZero.addEventListener("click", function () {
+    state.holdZero = !state.holdZero;
+    sendUnity("JsSetHoldZero", state.holdZero ? "1" : "0");
+  });
+
+  barrierButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      sendUnity("JsSetBarrierMode", btn.getAttribute("data-barrier"));
     });
   });
 

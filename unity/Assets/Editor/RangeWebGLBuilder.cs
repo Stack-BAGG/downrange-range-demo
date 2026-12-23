@@ -74,7 +74,7 @@ public static class RangeWebGLBuilder
         // on every static host without Content-Encoding proxy conflicts.
         PlayerSettings.companyName = "StackBAGG";
         PlayerSettings.productName = "DownRange3D";
-        PlayerSettings.bundleVersion = "0.5.0";
+        PlayerSettings.bundleVersion = "0.6.0";
         PlayerSettings.defaultWebScreenWidth = 1280;
         PlayerSettings.defaultWebScreenHeight = 720;
         PlayerSettings.runInBackground = true;

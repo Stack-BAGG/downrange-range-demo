@@ -9,9 +9,11 @@ namespace StackBAGG.Downrange.WebDemo
 {
     /// <summary>
     /// Interactive 3D ballistics range sandbox for range.stackbagg.com.
-    /// Features procedural 512x512 reactive bullseye targets that stamp real caliber-scaled bullet holes,
-    /// a toggleable top-right Picture-in-Picture close-up target camera, 4 main camera views,
-    /// and a responsive native HTML/CSS/JS control deck via SendMessage + DownrangeBridge.jslib.
+    /// Features:
+    /// - 512x512 procedural reactive bullseye targets stamping per-load color-coded, caliber-scaled bullet holes
+    /// - Live per-load group stats (Extreme Spread in inches & MOA, Mean Point of Impact) + Hold Zero mode
+    /// - Toggleable over-penetration safety barriers (Drywall, 4" Pine Wood, AR500 Armor) 5 yd ahead of target
+    /// - Toggleable top-right Picture-in-Picture close-up target camera + 4 main camera views
     /// </summary>
     public class RangeSandboxController : MonoBehaviour
     {
@@ -33,9 +35,18 @@ namespace StackBAGG.Downrange.WebDemo
             FollowShot = 3
         }
 
+        private enum BarrierMode
+        {
+            None = 0,
+            Drywall = 1,
+            PineWood = 2,
+            Ar500Armor = 3
+        }
+
         private struct LoadPreset
         {
             public string Label;
+            public string ShortLabel;
             public string FirearmLabel;
             public FirearmSpec Firearm;
             public AmmoSpec Ammo;
@@ -56,12 +67,41 @@ namespace StackBAGG.Downrange.WebDemo
             public int HitCount;
         }
 
+        private struct ImpactFlash
+        {
+            public GameObject Go;
+            public Material Mat;
+            public float Age;
+            public float Duration;
+            public float BaseScale;
+        }
+
+        private struct BarrierPassInfo
+        {
+            public string BarrierName;
+            public double RetainedPct;
+        }
+
+        [Serializable]
+        private struct GroupStatPayload
+        {
+            public int loadIndex;
+            public string shortLabel;
+            public string colorHex;
+            public int count;
+            public double spreadIn;
+            public double spreadMoa;
+            public double meanXIn;
+            public double meanYIn;
+        }
+
         [Serializable]
         private struct TelemetryPayload
         {
             public int loadIndex;
             public string loadLabel;
             public string firearmLabel;
+            public string currentLoadColorHex;
             public string dragModel;
             public double bc;
             public double weightGr;
@@ -73,6 +113,9 @@ namespace StackBAGG.Downrange.WebDemo
             public int targetIndex;
             public int targetYards;
             public bool isHighArc;
+            public bool holdZero;
+            public int barrierMode;
+            public string barrierName;
             public float pitchDeg;
             public float yawDeg;
             public float crosswindMph;
@@ -92,6 +135,10 @@ namespace StackBAGG.Downrange.WebDemo
             public bool hasHit;
             public bool hitTargetBoard;
             public bool hitBullseye;
+            public bool hitBarrier;
+            public string hitBarrierName;
+            public bool piercedBarrier;
+            public double barrierRetainedPct;
             public string hitTarget;
             public string hitRing;
             public double hitDistYd;
@@ -103,21 +150,31 @@ namespace StackBAGG.Downrange.WebDemo
             public double hitDriftIn;
             public double hitRadiusIn;
             public int impactSeq;
+            public GroupStatPayload[] groups;
         }
 
         private const int TargetTexSize = 512;
+        private const int BarrierTexSize = 256;
         private const int MaxImpactMarkers = 40;
         private const int MaxTrails = 48;
-        private const int TrailLayer = 2; // Built-in "Ignore Raycast" layer — hidden from Scope Cam so trails never clip its lens
+        private const int TrailLayer = 2; // Built-in "Ignore Raycast" layer — hidden from Scope Cam
 
-        private struct ImpactFlash
+        // High-contrast, colorblind-friendly string palette for side-by-side load comparison
+        private static readonly Color32[] StringHaloColors =
         {
-            public GameObject Go;
-            public Material Mat;
-            public float Age;
-            public float Duration;
-            public float BaseScale;
-        }
+            new Color32(218, 250, 70, 255),  // Chartreuse / Neon Yellow
+            new Color32(56, 189, 248, 255),  // Electric Cyan
+            new Color32(244, 114, 182, 255), // Hot Magenta / Pink
+            new Color32(251, 146, 60, 255)   // Vivid Tangerine
+        };
+
+        private static readonly string[] StringColorHexes =
+        {
+            "#dafa46",
+            "#38bdf8",
+            "#f472b6",
+            "#fb923c"
+        };
 
         private BallisticWorld _world;
         private FirearmEmitter _emitter;
@@ -129,12 +186,28 @@ namespace StackBAGG.Downrange.WebDemo
         private Color32[] _cleanBullseyeTemplate;
         private Texture2D _flashTexture;
 
+        // Reusable Barrier Assembly (Drywall / Pine Wood / AR500 Armor)
+        private GameObject _barrierRoot;
+        private GameObject _barrierColliderObj;
+        private BallisticSurface _barrierSurface;
+        private Renderer _barrierFaceRenderer;
+        private Texture2D _barrierTexture;
+        private Color32[] _barrierPixels;
+        private Color32[] _drywallTemplate;
+        private Color32[] _woodTemplate;
+        private Color32[] _armorTemplate;
+        private float _barrierWidthM = 1.45f;
+        private float _barrierHeightM = 1.80f;
+        private int _barrierHitCount;
+
         private readonly List<LoadPreset> _presets = new List<LoadPreset>(13);
         private TargetStation[] _targets;
 
         private int _selectedLoad;
         private int _selectedTargetIndex = 1; // 100 yd bullseye default
         private bool _isHighArc;
+        private bool _holdZero;
+        private BarrierMode _barrierMode = BarrierMode.None;
         private CameraMode _cameraMode = CameraMode.Bench;
         private bool _scopeEnabled = true;
 
@@ -149,6 +222,11 @@ namespace StackBAGG.Downrange.WebDemo
         private readonly Dictionary<int, LineRenderer> _trails = new Dictionary<int, LineRenderer>();
         private readonly Dictionary<int, List<Vector3>> _trailPoints = new Dictionary<int, List<Vector3>>();
         private readonly Dictionary<int, double> _projectileDiametersM = new Dictionary<int, double>();
+        private readonly Dictionary<int, int> _projectileLoads = new Dictionary<int, int>();
+        private readonly Dictionary<int, BarrierPassInfo> _projectileBarrierPasses = new Dictionary<int, BarrierPassInfo>();
+        private readonly Dictionary<int, int> _loadColorSlots = new Dictionary<int, int>();
+        private readonly Dictionary<long, List<Vector2>> _targetGroups = new Dictionary<long, List<Vector2>>();
+        private readonly List<int> _firedLoadOrder = new List<int>(8);
         private readonly Queue<GameObject> _impactMarkers = new Queue<GameObject>();
         private readonly Queue<int> _trailOrder = new Queue<int>();
         private readonly List<ImpactFlash> _impactFlashes = new List<ImpactFlash>(16);
@@ -165,10 +243,14 @@ namespace StackBAGG.Downrange.WebDemo
         private float _scopeHeightPct;
 
         private string _shotSummary = "Zeroed on 100 yd bullseye. Tap FIRE to punch holes on target.";
-        private string _impactSummary = "Watch hits live in the top-right target scope.";
+        private string _impactSummary = "Switch loads without clearing to compare color-coded 5-shot spreads.";
         private bool _hasHit;
         private bool _hitTargetBoard;
         private bool _hitBullseye;
+        private bool _hitBarrier;
+        private string _hitBarrierName = "";
+        private bool _piercedBarrier;
+        private double _barrierRetainedPct;
         private string _hitTarget = "";
         private string _hitRing = "";
         private double _hitDistYd;
@@ -181,13 +263,13 @@ namespace StackBAGG.Downrange.WebDemo
         private double _hitRadiusIn;
         private int _impactSeq;
 
-        private static readonly Color GoldSupersonic = new Color(0.95f, 0.78f, 0.28f, 1f);
-        private static readonly Color CyanSubsonic = new Color(0.40f, 0.82f, 0.98f, 0.85f);
-
         private void Start()
         {
             BuildPresets();
             _cleanBullseyeTemplate = GenerateBullseyeTemplate(TargetTexSize);
+            _drywallTemplate = GenerateBarrierTemplate(BarrierTexSize, BarrierMode.Drywall);
+            _woodTemplate = GenerateBarrierTemplate(BarrierTexSize, BarrierMode.PineWood);
+            _armorTemplate = GenerateBarrierTemplate(BarrierTexSize, BarrierMode.Ar500Armor);
             _flashTexture = GenerateImpactFlashTexture(64);
             BuildProceduralRange();
             SetupSimulation();
@@ -204,6 +286,7 @@ namespace StackBAGG.Downrange.WebDemo
                     if (_targets[i].FaceTexture != null) Destroy(_targets[i].FaceTexture);
                 }
             }
+            if (_barrierTexture != null) Destroy(_barrierTexture);
             if (_flashTexture != null) Destroy(_flashTexture);
             ClearImpactFlashes();
         }
@@ -214,7 +297,7 @@ namespace StackBAGG.Downrange.WebDemo
         {
             if (int.TryParse(indexStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
             {
-                SelectLoad(idx, autoZero: true);
+                SelectLoad(idx, autoZero: !_holdZero);
             }
         }
 
@@ -231,6 +314,30 @@ namespace StackBAGG.Downrange.WebDemo
             }
         }
 
+        public void JsSetHoldZero(string flagStr)
+        {
+            _holdZero = ParseBool(flagStr);
+            _shotSummary = _holdZero
+                ? "Hold Zero ON: switching loads keeps current elevation so you can compare drop."
+                : "Hold Zero OFF: switching loads auto-zeros onto your selected target.";
+            EmitTelemetry();
+        }
+
+        public void JsSetBarrierMode(string modeIdxStr)
+        {
+            if (!int.TryParse(modeIdxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int m)) return;
+            _barrierMode = (BarrierMode)Mathf.Clamp(m, 0, 3);
+            if (_barrierMode != BarrierMode.None && _isHighArc)
+            {
+                ZeroToTarget(0); // Switch out of 33 deg arc to 25 yd so barrier is immediately visible
+            }
+            else
+            {
+                PositionAndResetBarrier();
+                EmitTelemetry();
+            }
+        }
+
         public void JsSetPitch(string degStr)
         {
             if (float.TryParse(degStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float deg))
@@ -238,6 +345,7 @@ namespace StackBAGG.Downrange.WebDemo
                 _pitchDeg = Mathf.Clamp(deg, -1.5f, 35f);
                 _isHighArc = _pitchDeg >= 20f;
                 ApplyRuntimeConfig();
+                PositionAndResetBarrier();
                 EmitTelemetry();
             }
         }
@@ -325,69 +433,166 @@ namespace StackBAGG.Downrange.WebDemo
         private static bool ParseBool(string s) =>
             s == "1" || string.Equals(s, "true", StringComparison.OrdinalIgnoreCase);
 
+        // ===== Per-Load Color Assignment & Group Stats =====
+
+        private int GetOrAssignColorSlot(int loadIndex)
+        {
+            if (!_loadColorSlots.TryGetValue(loadIndex, out int slot))
+            {
+                slot = _firedLoadOrder.Count % StringHaloColors.Length;
+                _loadColorSlots[loadIndex] = slot;
+                _firedLoadOrder.Add(loadIndex);
+            }
+            return slot;
+        }
+
+        private string PeekLoadColorHex(int loadIndex)
+        {
+            if (_loadColorSlots.TryGetValue(loadIndex, out int slot))
+            {
+                return StringColorHexes[slot];
+            }
+            int nextSlot = _firedLoadOrder.Count % StringHaloColors.Length;
+            return StringColorHexes[nextSlot];
+        }
+
+        private static long GroupKey(int targetIdx, int loadIdx) => ((long)targetIdx << 16) | (uint)loadIdx;
+
+        private void RecordTargetGroupHit(int targetIdx, int loadIdx, float xIn, float yIn)
+        {
+            long key = GroupKey(targetIdx, loadIdx);
+            if (!_targetGroups.TryGetValue(key, out List<Vector2> hits))
+            {
+                hits = new List<Vector2>(16);
+                _targetGroups[key] = hits;
+            }
+            hits.Add(new Vector2(xIn, yIn));
+        }
+
+        private GroupStatPayload[] BuildSelectedTargetGroups()
+        {
+            if (_targets == null || _targets.Length == 0 || _firedLoadOrder.Count == 0)
+            {
+                return Array.Empty<GroupStatPayload>();
+            }
+
+            TargetStation target = _targets[_selectedTargetIndex];
+            double inchesPerMoa = (target.Yards / 100.0) * 1.04719755;
+            List<GroupStatPayload> list = new List<GroupStatPayload>(4);
+
+            for (int i = 0; i < _firedLoadOrder.Count; i++)
+            {
+                int loadIdx = _firedLoadOrder[i];
+                long key = GroupKey(_selectedTargetIndex, loadIdx);
+                if (!_targetGroups.TryGetValue(key, out List<Vector2> hits) || hits.Count == 0)
+                {
+                    continue;
+                }
+
+                double sumX = 0.0, sumY = 0.0;
+                for (int h = 0; h < hits.Count; h++)
+                {
+                    sumX += hits[h].x;
+                    sumY += hits[h].y;
+                }
+                double meanX = sumX / hits.Count;
+                double meanY = sumY / hits.Count;
+
+                double maxDistSq = 0.0;
+                for (int a = 0; a < hits.Count; a++)
+                {
+                    for (int b = a + 1; b < hits.Count; b++)
+                    {
+                        double dx = hits[a].x - hits[b].x;
+                        double dy = hits[a].y - hits[b].y;
+                        double d2 = dx * dx + dy * dy;
+                        if (d2 > maxDistSq) maxDistSq = d2;
+                    }
+                }
+                double spreadIn = Math.Sqrt(maxDistSq);
+                double spreadMoa = inchesPerMoa > 1e-6 ? spreadIn / inchesPerMoa : 0.0;
+                int slot = _loadColorSlots.TryGetValue(loadIdx, out int s) ? s : 0;
+
+                list.Add(new GroupStatPayload
+                {
+                    loadIndex = loadIdx,
+                    shortLabel = _presets[loadIdx].ShortLabel,
+                    colorHex = StringColorHexes[slot],
+                    count = hits.Count,
+                    spreadIn = spreadIn,
+                    spreadMoa = spreadMoa,
+                    meanXIn = meanX,
+                    meanYIn = meanY
+                });
+            }
+
+            return list.ToArray();
+        }
+
         // ===== Catalog =====
 
         private void BuildPresets()
         {
-            AddPreset("9mm Luger 115 gr FMJ", "4.0 in Compact Pistol",
+            AddPreset("9mm Luger 115 gr FMJ", "9mm 115gr", "4.0 in Compact Pistol",
                 new FirearmSpec { BarrelLengthIn = 4.02, TwistRateIn = 9.84, MassKg = 0.67, SightHeightIn = 0.65, BaseDispersionMoa = 2.1 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.12, BulletWeightGr = 115, BulletDiameterIn = 0.355, MuzzleVelocityFps = 1180, MvSdFps = 18, TestBarrelIn = 4.0, VelocityPerInchFps = 35, PowderChargeGr = 4.5, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 1.6 });
 
-            AddPreset("9mm Luger 124 gr FMJ", "4.5 in Duty Pistol",
+            AddPreset("9mm Luger 124 gr FMJ", "9mm 124gr", "4.5 in Duty Pistol",
                 new FirearmSpec { BarrelLengthIn = 4.49, TwistRateIn = 9.84, MassKg = 0.71, SightHeightIn = 0.65, BaseDispersionMoa = 1.9 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.15, BulletWeightGr = 124, BulletDiameterIn = 0.355, MuzzleVelocityFps = 1150, MvSdFps = 16, TestBarrelIn = 4.0, VelocityPerInchFps = 32, PowderChargeGr = 4.3, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 1.5 });
 
-            AddPreset(".45 ACP 230 gr FMJ", "5.0 in Full-Size Pistol",
+            AddPreset(".45 ACP 230 gr FMJ", ".45 230gr", "5.0 in Full-Size Pistol",
                 new FirearmSpec { BarrelLengthIn = 5.0, TwistRateIn = 16.0, MassKg = 1.11, SightHeightIn = 0.7, BaseDispersionMoa = 1.8 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.19, BulletWeightGr = 230, BulletDiameterIn = 0.451, MuzzleVelocityFps = 890, MvSdFps = 14, TestBarrelIn = 5.0, VelocityPerInchFps = 25, PowderChargeGr = 5.0, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 1.4 });
 
-            AddPreset(".357 Mag 158 gr JSP", "4.0 in Service Revolver",
+            AddPreset(".357 Mag 158 gr JSP", ".357 158gr", "4.0 in Service Revolver",
                 new FirearmSpec { BarrelLengthIn = 4.0, TwistRateIn = 18.75, MassKg = 1.13, SightHeightIn = 0.75, BaseDispersionMoa = 1.9 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.20, BulletWeightGr = 158, BulletDiameterIn = 0.357, MuzzleVelocityFps = 1240, MvSdFps = 22, TestBarrelIn = 4.0, VelocityPerInchFps = 55, PowderChargeGr = 13.5, GasVelocityMps = 1280, PelletCount = 1, AmmoDispersionMoa = 1.5 });
 
-            AddPreset(".38 Special 130 gr FMJ", "4.0 in Service Revolver",
+            AddPreset(".38 Special 130 gr FMJ", ".38 130gr", "4.0 in Service Revolver",
                 new FirearmSpec { BarrelLengthIn = 4.0, TwistRateIn = 18.75, MassKg = 1.13, SightHeightIn = 0.75, BaseDispersionMoa = 1.9 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.17, BulletWeightGr = 130, BulletDiameterIn = 0.357, MuzzleVelocityFps = 890, MvSdFps = 16, TestBarrelIn = 4.0, VelocityPerInchFps = 28, PowderChargeGr = 4.0, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 1.5 });
 
-            AddPreset(".22 LR 40 gr RN", "18.5 in Rimfire Rifle",
+            AddPreset(".22 LR 40 gr RN", ".22 LR", "18.5 in Rimfire Rifle",
                 new FirearmSpec { BarrelLengthIn = 18.5, TwistRateIn = 16.0, MassKg = 2.27, SightHeightIn = 1.5, BaseDispersionMoa = 1.3 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.13, BulletWeightGr = 40, BulletDiameterIn = 0.223, MuzzleVelocityFps = 1235, MvSdFps = 15, TestBarrelIn = 18.5, VelocityPerInchFps = 15, PowderChargeGr = 1.5, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 1.1 });
 
-            AddPreset(".223 Rem 55 gr FMJ", "16.0 in Carbine",
+            AddPreset(".223 Rem 55 gr FMJ", ".223 55gr", "16.0 in Carbine",
                 new FirearmSpec { BarrelLengthIn = 16.0, TwistRateIn = 7.0, MassKg = 3.1, SightHeightIn = 2.6, BaseDispersionMoa = 1.4 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.269, BulletWeightGr = 55, BulletDiameterIn = 0.224, MuzzleVelocityFps = 3240, MvSdFps = 26, TestBarrelIn = 24.0, VelocityPerInchFps = 35, PowderChargeGr = 25.0, GasVelocityMps = 1430, PelletCount = 1, AmmoDispersionMoa = 1.2 });
 
-            AddPreset(".308 Win 150 gr FMJ", "22.0 in Bolt Rifle",
+            AddPreset(".308 Win 150 gr FMJ", ".308 150gr", "22.0 in Bolt Rifle",
                 new FirearmSpec { BarrelLengthIn = 22.0, TwistRateIn = 10.0, MassKg = 2.86, SightHeightIn = 1.75, BaseDispersionMoa = 0.9 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.408, BulletWeightGr = 150, BulletDiameterIn = 0.308, MuzzleVelocityFps = 2820, MvSdFps = 22, TestBarrelIn = 24.0, VelocityPerInchFps = 28, PowderChargeGr = 44.0, GasVelocityMps = 1430, PelletCount = 1, AmmoDispersionMoa = 1.0 });
 
-            AddPreset("6.5 Creedmoor 140 gr Match", "22.0 in Precision Bolt",
+            AddPreset("6.5 Creedmoor 140 gr Match", "6.5 CM", "22.0 in Precision Bolt",
                 new FirearmSpec { BarrelLengthIn = 22.0, TwistRateIn = 8.0, MassKg = 3.4, SightHeightIn = 1.8, BaseDispersionMoa = 0.65 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.578, BulletWeightGr = 140, BulletDiameterIn = 0.264, MuzzleVelocityFps = 2675, MvSdFps = 12, TestBarrelIn = 24.0, VelocityPerInchFps = 25, PowderChargeGr = 41.5, GasVelocityMps = 1430, PelletCount = 1, AmmoDispersionMoa = 0.45 });
 
-            AddPreset("7.62x39mm 124 gr FMJ", "16.3 in Intermediate Rifle",
+            AddPreset("7.62x39mm 124 gr FMJ", "7.62x39", "16.3 in Intermediate Rifle",
                 new FirearmSpec { BarrelLengthIn = 16.3, TwistRateIn = 9.45, MassKg = 3.45, SightHeightIn = 1.9, BaseDispersionMoa = 2.2 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.298, BulletWeightGr = 124, BulletDiameterIn = 0.311, MuzzleVelocityFps = 2350, MvSdFps = 28, TestBarrelIn = 20.0, VelocityPerInchFps = 25, PowderChargeGr = 25.5, GasVelocityMps = 1400, PelletCount = 1, AmmoDispersionMoa = 1.6 });
 
-            AddPreset("12 ga 00 Buckshot (8 pellets)", "20.0 in Pump Shotgun",
+            AddPreset("12 ga 00 Buckshot (8 pellets)", "00 Buck", "20.0 in Pump Shotgun",
                 new FirearmSpec { BarrelLengthIn = 20.0, TwistRateIn = 0.0, MassKg = 3.29, SightHeightIn = 0.75, BaseDispersionMoa = 2.5 },
                 new AmmoSpec { DragModel = DragModel.GS, BcImperial = 0.0717401286, BulletWeightGr = 54.7, BulletDiameterIn = 0.33, MuzzleVelocityFps = 1325, MvSdFps = 25, TestBarrelIn = 28.0, VelocityPerInchFps = 10, PowderChargeGr = 28.0, GasVelocityMps = 1220, PelletCount = 8, AmmoDispersionMoa = 2.0, BasePatternMoa = 30.0 });
 
-            AddPreset("12 ga 1 oz Rifled Slug", "20.0 in Pump Shotgun",
+            AddPreset("12 ga 1 oz Rifled Slug", "12ga Slug", "20.0 in Pump Shotgun",
                 new FirearmSpec { BarrelLengthIn = 20.0, TwistRateIn = 0.0, MassKg = 3.29, SightHeightIn = 0.75, BaseDispersionMoa = 2.5 },
                 new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.11, BulletWeightGr = 437.5, BulletDiameterIn = 0.729, MuzzleVelocityFps = 1610, MvSdFps = 22, TestBarrelIn = 30.0, VelocityPerInchFps = 15, PowderChargeGr = 34.0, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 2.8 });
 
-            AddPreset("12 ga #7.5 Birdshot (16 sample)", "28.0 in Field Shotgun",
+            AddPreset("12 ga #7.5 Birdshot (16 sample)", "#7.5 Shot", "28.0 in Field Shotgun",
                 new FirearmSpec { BarrelLengthIn = 28.0, TwistRateIn = 0.0, MassKg = 3.4, SightHeightIn = 0.55, BaseDispersionMoa = 2.5 },
                 new AmmoSpec { DragModel = DragModel.GS, BcImperial = 0.0197863079, BulletWeightGr = 1.25, BulletDiameterIn = 0.095, MuzzleVelocityFps = 1145, MvSdFps = 20, TestBarrelIn = 28.0, VelocityPerInchFps = 8, PowderChargeGr = 18.0, GasVelocityMps = 1220, PelletCount = 350, AmmoDispersionMoa = 2.0, BasePatternMoa = 42.0 },
                 visualPelletCap: 16);
         }
 
-        private void AddPreset(string label, string firearmLabel, FirearmSpec fw, AmmoSpec am, int visualPelletCap = 0)
+        private void AddPreset(string label, string shortLabel, string firearmLabel, FirearmSpec fw, AmmoSpec am, int visualPelletCap = 0)
         {
             _presets.Add(new LoadPreset
             {
                 Label = label,
+                ShortLabel = shortLabel,
                 FirearmLabel = firearmLabel,
                 Firearm = fw,
                 Ammo = am,
@@ -395,7 +600,7 @@ namespace StackBAGG.Downrange.WebDemo
             });
         }
 
-        // ===== Procedural Bullseye Texture & Reactive Bullet Hole Stamping =====
+        // ===== Procedural Textures (Bullseye, Barriers, Hit Flash) & Bullet Hole Stamping =====
 
         private static Color32[] GenerateBullseyeTemplate(int size)
         {
@@ -417,7 +622,6 @@ namespace StackBAGG.Downrange.WebDemo
             {
                 for (int x = 0; x < size; x++)
                 {
-                    // Outer dark cardboard border
                     if (x < 6 || x >= size - 6 || y < 6 || y >= size - 6)
                     {
                         pixels[y * size + x] = darkBorder;
@@ -429,53 +633,78 @@ namespace StackBAGG.Downrange.WebDemo
                     float r = Mathf.Sqrt(dx * dx + dy * dy);
 
                     Color32 col = paper;
+                    if ((x % gridStep == 0) || (y % gridStep == 0)) col = gridLine;
+                    if (Mathf.Abs(x - half) < 1.2f || Mathf.Abs(y - half) < 1.2f) col = crossHair;
 
-                    // Subtle sight-in 8x8 grid on outer paper
-                    if ((x % gridStep == 0) || (y % gridStep == 0))
-                    {
-                        col = gridLine;
-                    }
-                    if (Mathf.Abs(x - half) < 1.2f || Mathf.Abs(y - half) < 1.2f)
-                    {
-                        col = crossHair;
-                    }
-
-                    // Concentric scoring rings
-                    if (r <= 0.025f)
-                    {
-                        col = whiteLine; // X center pin
-                    }
-                    else if (r <= 0.13f)
-                    {
-                        col = bullOrange; // 10-ring bullseye
-                    }
-                    else if (r <= 0.145f)
-                    {
-                        col = whiteLine;
-                    }
-                    else if (r <= 0.28f)
-                    {
-                        col = ringBlack; // 9-ring
-                    }
-                    else if (r <= 0.292f)
-                    {
-                        col = whiteLine;
-                    }
-                    else if (r <= 0.44f)
-                    {
-                        col = ringBlackOuter; // 8-ring
-                    }
+                    if (r <= 0.025f) col = whiteLine;
+                    else if (r <= 0.13f) col = bullOrange;
+                    else if (r <= 0.145f) col = whiteLine;
+                    else if (r <= 0.28f) col = ringBlack;
+                    else if (r <= 0.292f) col = whiteLine;
+                    else if (r <= 0.44f) col = ringBlackOuter;
                     else if (Mathf.Abs(r - 0.59f) <= 0.008f || Mathf.Abs(r - 0.74f) <= 0.008f || Mathf.Abs(r - 0.88f) <= 0.010f)
                     {
-                        col = darkRingLine; // 7, 6, 5 outer scoring rings
+                        col = darkRingLine;
                     }
 
-                    // Crisp subtle cross ticks through the black rings so center aligns visually
                     if (r > 0.15f && r < 0.43f && (Mathf.Abs(x - half) < 0.9f || Mathf.Abs(y - half) < 0.9f))
                     {
                         col = new Color32(95, 104, 120, 255);
                     }
 
+                    pixels[y * size + x] = col;
+                }
+            }
+            return pixels;
+        }
+
+        private static Color32[] GenerateBarrierTemplate(int size, BarrierMode mode)
+        {
+            Color32[] pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    bool border = x < 5 || x >= size - 5 || y < 5 || y >= size - 5;
+                    Color32 col;
+                    if (mode == BarrierMode.Drywall)
+                    {
+                        col = border ? new Color32(168, 160, 144, 255) : new Color32(232, 229, 220, 255);
+                        if (!border && Math.Abs(x - size / 2) <= 2) col = new Color32(212, 208, 198, 255); // joint seam
+                        if (!border && Math.Abs(x - size / 2) <= 14 && (y % 48 == 24)) col = new Color32(180, 178, 170, 255); // drywall screw marks
+                    }
+                    else if (mode == BarrierMode.PineWood)
+                    {
+                        int plank = (y / 32) % 3;
+                        byte baseR = (byte)(184 - plank * 12);
+                        byte baseG = (byte)(138 - plank * 10);
+                        byte baseB = (byte)(82 - plank * 8);
+                        int grain = (((x * 13 + y * 5) ^ (y * 29)) & 15) - 7;
+                        col = border
+                            ? new Color32(110, 78, 44, 255)
+                            : (y % 32 < 2
+                                ? new Color32(105, 74, 42, 255)
+                                : new Color32(
+                                    (byte)Mathf.Clamp(baseR + grain, 0, 255),
+                                    (byte)Mathf.Clamp(baseG + grain, 0, 255),
+                                    (byte)Mathf.Clamp(baseB + grain, 0, 255),
+                                    255));
+                    }
+                    else // AR500 Armor Plate
+                    {
+                        int brush = (((y * 37) ^ (x * 7)) & 11) - 5;
+                        col = border
+                            ? new Color32(212, 175, 55, 255) // high-vis gold warning edge on ballistic plate
+                            : new Color32(
+                                (byte)Mathf.Clamp(58 + brush, 0, 255),
+                                (byte)Mathf.Clamp(66 + brush, 0, 255),
+                                (byte)Mathf.Clamp(78 + brush, 0, 255),
+                                255);
+                        // Corner armor bolts
+                        bool bolt = ((x > 14 && x < 24) || (x > size - 24 && x < size - 14)) &&
+                                    ((y > 14 && y < 24) || (y > size - 24 && y < size - 14));
+                        if (bolt) col = new Color32(140, 148, 160, 255);
+                    }
                     pixels[y * size + x] = col;
                 }
             }
@@ -516,46 +745,32 @@ namespace StackBAGG.Downrange.WebDemo
             station.HitCount = 0;
         }
 
-        private static string StampBulletHole(ref TargetStation station, Vector3 worldHit, double bulletDiameterM, out bool isBullseye, out double radiusInches)
+        private static void StampHolePixels(
+            Texture2D tex,
+            Color32[] pixels,
+            int texSize,
+            float u,
+            float v,
+            float holeRadiusPx,
+            Color32 reactiveHalo,
+            int seedCounter)
         {
-            float localX = (worldHit.x - station.Position.x) / station.SizeM;
-            float localY = (worldHit.y - station.Position.y) / station.SizeM;
-            float u = Mathf.Clamp01(localX + 0.5f);
-            float v = Mathf.Clamp01(localY + 0.5f);
+            if (tex == null || pixels == null) return;
+            int cx = Mathf.RoundToInt(Mathf.Clamp01(u) * (texSize - 1));
+            int cy = Mathf.RoundToInt(Mathf.Clamp01(v) * (texSize - 1));
 
-            float dxM = worldHit.x - station.Position.x;
-            float dyM = worldHit.y - station.Position.y;
-            double distM = Math.Sqrt(dxM * dxM + dyM * dyM);
-            radiusInches = distM / BallisticMath.MetersPerInch;
-
-            float rNorm = Mathf.Sqrt(localX * localX + localY * localY) * 2.0f; // 0 at center, 1 at edge
-            isBullseye = rNorm <= 0.145f;
-            string ringLabel = rNorm <= 0.145f ? "BULLSEYE"
-                : (rNorm <= 0.292f ? "9-Ring"
-                : (rNorm <= 0.44f ? "8-Ring"
-                : (rNorm <= 0.59f ? "7-Ring"
-                : (rNorm <= 0.74f ? "6-Ring" : "Outer"))));
-
-            if (station.FaceTexture == null || station.FacePixels == null) return ringLabel;
-
-            int cx = Mathf.RoundToInt(u * (TargetTexSize - 1));
-            int cy = Mathf.RoundToInt(v * (TargetTexSize - 1));
-
-            // Real caliber-scaled radius with a readable floor so small calibers at 300–500 yd pop clearly in Scope Cam
-            float physicalRadiusPx = (float)((bulletDiameterM * 0.5 / station.SizeM) * TargetTexSize);
-            float holeR = Mathf.Clamp(physicalRadiusPx * 1.35f, 6.5f, 22f);
+            float holeR = holeRadiusPx;
             float rimR = holeR * 1.25f;
-            float haloR = holeR * 1.95f;
+            float haloR = holeR * 2.0f;
 
             int bound = Mathf.CeilToInt(haloR + 3f);
             int minX = Math.Max(1, cx - bound);
-            int maxX = Math.Min(TargetTexSize - 2, cx + bound);
+            int maxX = Math.Min(texSize - 2, cx + bound);
             int minY = Math.Max(1, cy - bound);
-            int maxY = Math.Min(TargetTexSize - 2, cy + bound);
+            int maxY = Math.Min(texSize - 2, cy + bound);
 
             Color32 holeCore = new Color32(10, 12, 16, 255);
             Color32 scorchRim = new Color32(46, 48, 52, 255);
-            Color32 reactiveHalo = new Color32(218, 250, 70, 255); // Shoot-N-C style high-vis reactive splatter ring
 
             for (int y = minY; y <= maxY; y++)
             {
@@ -564,39 +779,84 @@ namespace StackBAGG.Downrange.WebDemo
                 {
                     int dx = x - cx;
                     float dist = Mathf.Sqrt(dx * dx + dy * dy);
-                    // Subtle deterministic edge roughness so bullet holes look authentically punched
-                    int h = ((x * 73856093) ^ (y * 19349663) ^ (station.HitCount * 83492791)) & 255;
+                    int h = ((x * 73856093) ^ (y * 19349663) ^ (seedCounter * 83492791)) & 255;
                     float jitter = ((h / 255f) - 0.5f) * 1.8f;
                     float d = dist + jitter;
 
-                    int idx = y * TargetTexSize + x;
+                    int idx = y * texSize + x;
                     if (d <= holeR)
                     {
-                        station.FacePixels[idx] = holeCore;
+                        pixels[idx] = holeCore;
                     }
                     else if (d <= rimR)
                     {
-                        station.FacePixels[idx] = scorchRim;
+                        pixels[idx] = scorchRim;
                     }
                     else if (d <= haloR)
                     {
-                        // Do not overwrite an existing black hole core from an overlapping tight group!
-                        Color32 existing = station.FacePixels[idx];
+                        Color32 existing = pixels[idx];
                         if (existing.r > 22 || existing.g > 24 || existing.b > 28)
                         {
-                            station.FacePixels[idx] = reactiveHalo;
+                            pixels[idx] = reactiveHalo;
                         }
                     }
                 }
             }
 
+            tex.SetPixels32(pixels);
+            tex.Apply(false);
+        }
+
+        private static string StampTargetBulletHole(
+            ref TargetStation station,
+            Vector3 worldHit,
+            double bulletDiameterM,
+            Color32 haloColor,
+            out bool isBullseye,
+            out double radiusInches,
+            out float offsetXIn,
+            out float offsetYIn)
+        {
+            float localX = (worldHit.x - station.Position.x) / station.SizeM;
+            float localY = (worldHit.y - station.Position.y) / station.SizeM;
+            float u = Mathf.Clamp01(localX + 0.5f);
+            float v = Mathf.Clamp01(localY + 0.5f);
+
+            float dxM = worldHit.x - station.Position.x;
+            float dyM = worldHit.y - station.Position.y;
+            offsetXIn = (float)(dxM / BallisticMath.MetersPerInch);
+            offsetYIn = (float)(dyM / BallisticMath.MetersPerInch);
+            radiusInches = Math.Sqrt(dxM * dxM + dyM * dyM) / BallisticMath.MetersPerInch;
+
+            float rNorm = Mathf.Sqrt(localX * localX + localY * localY) * 2.0f;
+            isBullseye = rNorm <= 0.145f;
+            string ringLabel = rNorm <= 0.145f ? "BULLSEYE"
+                : (rNorm <= 0.292f ? "9-Ring"
+                : (rNorm <= 0.44f ? "8-Ring"
+                : (rNorm <= 0.59f ? "7-Ring"
+                : (rNorm <= 0.74f ? "6-Ring" : "Outer"))));
+
+            float physicalRadiusPx = (float)((bulletDiameterM * 0.5 / station.SizeM) * TargetTexSize);
+            float holeR = Mathf.Clamp(physicalRadiusPx * 1.35f, 6.5f, 22f);
+
+            StampHolePixels(station.FaceTexture, station.FacePixels, TargetTexSize, u, v, holeR, haloColor, station.HitCount);
             station.HitCount++;
-            station.FaceTexture.SetPixels32(station.FacePixels);
-            station.FaceTexture.Apply(false);
             return ringLabel;
         }
 
-        // ===== Procedural Range & Spotting Scope Camera =====
+        private void StampBarrierMark(Vector3 worldHit, double bulletDiameterM, Color32 haloColor, bool penetrated)
+        {
+            if (_barrierColliderObj == null || _barrierTexture == null || _barrierPixels == null) return;
+            Vector3 bp = _barrierColliderObj.transform.position;
+            float u = Mathf.Clamp01(((worldHit.x - bp.x) / _barrierWidthM) + 0.5f);
+            float v = Mathf.Clamp01(((worldHit.y - bp.y) / _barrierHeightM) + 0.5f);
+            float physicalRadiusPx = (float)((bulletDiameterM * 0.5 / _barrierWidthM) * BarrierTexSize);
+            float holeR = Mathf.Clamp(physicalRadiusPx * 1.5f, 4.5f, 14f);
+            Color32 markHalo = penetrated ? haloColor : new Color32(255, 220, 90, 255);
+            StampHolePixels(_barrierTexture, _barrierPixels, BarrierTexSize, u, v, holeR, markHalo, _barrierHitCount++);
+        }
+
+        // ===== Procedural Range, Barrier Assembly & Spotting Scope =====
 
         private void BuildProceduralRange()
         {
@@ -607,7 +867,6 @@ namespace StackBAGG.Downrange.WebDemo
 
             _trailMaterial = new Material(_unlitSpriteShader);
 
-            // Heavy stop-surface specs so rifle rounds never punch through range targets/berms or skip-ricochet into the void.
             SurfaceSpec targetBackerStop = new SurfaceSpec
             {
                 HardnessJPerCm2 = 150000.0,
@@ -625,28 +884,22 @@ namespace StackBAGG.Downrange.WebDemo
                 ExitScatterDeg = 0.0
             };
 
-            // Extended range floor (covers -500 m to +15,500 m so even 33 deg high-angle safety arcs land & stop cleanly)
             GameObject ground = CreateRangeBox("RangeFloor", new Vector3(0f, -1.0f, 7500f), new Vector3(2400f, 2f, 16000f), new Color(0.22f, 0.27f, 0.20f));
             AttachCustomSurface(ground, earthBackstop);
 
-            // Center gravel shooting lane
             GameObject lane = CreateRangeBox("RangeLane", new Vector3(0f, 0.01f, 255f), new Vector3(14f, 0.02f, 520f), new Color(0.32f, 0.30f, 0.26f), withCollider: false);
             lane.isStatic = true;
 
-            // Solid side berms
             GameObject leftBerm = CreateRangeBox("SideBermLeft", new Vector3(-22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: true);
             AttachCustomSurface(leftBerm, earthBackstop);
             GameObject rightBerm = CreateRangeBox("SideBermRight", new Vector3(22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), new Color(0.31f, 0.26f, 0.20f), withCollider: true);
             AttachCustomSurface(rightBerm, earthBackstop);
 
-            // Tall backstop berm at 550 yd (~503 m)
             GameObject berm = CreateRangeBox("BackstopBerm", new Vector3(0f, 20f, 515f), new Vector3(110f, 40f, 24f), new Color(0.38f, 0.30f, 0.22f));
             AttachCustomSurface(berm, earthBackstop);
 
-            // Shooting bench
             CreateRangeBox("ShootingBench", new Vector3(0f, 0.55f, 0.4f), new Vector3(1.6f, 1.1f, 1.2f), new Color(0.26f, 0.22f, 0.18f), withCollider: false);
 
-            // White yardage lane strips
             int[] stripYards = { 25, 50, 100, 200, 300, 500 };
             for (int i = 0; i < stripYards.Length; i++)
             {
@@ -668,11 +921,9 @@ namespace StackBAGG.Downrange.WebDemo
                 float sz = targetSizes[i];
                 Vector3 pos = new Vector3(x, 1.524f, z);
 
-                // Solid target backer board (owns BoxCollider + stop surface)
                 GameObject backer = CreateRangeBox($"Target_{targetYards[i]}yd", pos, new Vector3(sz + 0.06f, sz + 0.06f, 0.10f), frameColor, withCollider: true);
                 AttachCustomSurface(backer, targetBackerStop);
 
-                // Front Quad displaying the 512x512 procedural bullseye texture (faces -Z toward shooter & scope cam)
                 Texture2D tex = new Texture2D(TargetTexSize, TargetTexSize, TextureFormat.RGBA32, false);
                 tex.wrapMode = TextureWrapMode.Clamp;
                 tex.filterMode = FilterMode.Bilinear;
@@ -691,7 +942,6 @@ namespace StackBAGG.Downrange.WebDemo
                 faceMat.mainTexture = tex;
                 faceRenderer.material = faceMat;
 
-                // Dual wooden/steel upright target posts
                 float postOffset = sz * 0.42f;
                 CreateRangeBox($"PostL_{targetYards[i]}yd", new Vector3(x - postOffset, 0.76f, z + 0.06f), new Vector3(0.06f, 1.52f, 0.06f), new Color(0.20f, 0.18f, 0.16f), withCollider: false);
                 CreateRangeBox($"PostR_{targetYards[i]}yd", new Vector3(x + postOffset, 0.76f, z + 0.06f), new Vector3(0.06f, 1.52f, 0.06f), new Color(0.20f, 0.18f, 0.16f), withCollider: false);
@@ -711,6 +961,9 @@ namespace StackBAGG.Downrange.WebDemo
                 };
                 ResetTargetTexture(ref _targets[i]);
             }
+
+            // Build reusable Over-Penetration Safety Barrier (positioned 5 yd ahead of selected target)
+            BuildBarrierAssembly();
 
             // Animated wind flag at 50 yd
             float flagZ = 50f * (float)BallisticMath.MetersPerYard;
@@ -736,7 +989,7 @@ namespace StackBAGG.Downrange.WebDemo
             _cam.farClipPlane = 4500f;
             _cam.nearClipPlane = 0.15f;
 
-            // Create top-right Picture-in-Picture Target Spotting Scope Camera
+            // Top-right Picture-in-Picture Target Spotting Scope Camera
             GameObject scopeGo = new GameObject("TargetScopeCamera");
             _scopeCam = scopeGo.AddComponent<Camera>();
             _scopeCam.depth = 10;
@@ -747,7 +1000,127 @@ namespace StackBAGG.Downrange.WebDemo
             _scopeCam.nearClipPlane = 0.05f;
             _scopeCam.farClipPlane = 40f;
 
-            // Ensure all procedurally created static BoxColliders are registered in PhysX broadphase immediately.
+            Physics.SyncTransforms();
+        }
+
+        private void BuildBarrierAssembly()
+        {
+            _barrierRoot = new GameObject("SafetyBarrierRoot");
+
+            // Thin 4 cm collider ensures BallisticWorld's 6 cm penetration nudge always clears cleanly in 1 hit
+            _barrierColliderObj = CreateRangeBox("SafetyBarrier", new Vector3(0f, 1.25f, 0f), new Vector3(_barrierWidthM, _barrierHeightM, 0.04f), new Color(0.4f, 0.38f, 0.35f), withCollider: true);
+            _barrierColliderObj.transform.SetParent(_barrierRoot.transform, false);
+            _barrierSurface = _barrierColliderObj.AddComponent<BallisticSurface>();
+            _barrierSurface.Preset = SurfacePreset.Custom;
+
+            _barrierTexture = new Texture2D(BarrierTexSize, BarrierTexSize, TextureFormat.RGBA32, false);
+            _barrierTexture.wrapMode = TextureWrapMode.Clamp;
+            _barrierTexture.filterMode = FilterMode.Bilinear;
+            _barrierPixels = new Color32[BarrierTexSize * BarrierTexSize];
+
+            GameObject frontFace = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            frontFace.name = "SafetyBarrierFace";
+            Collider fc = frontFace.GetComponent<Collider>();
+            if (fc != null) Destroy(fc);
+            frontFace.transform.SetParent(_barrierRoot.transform, false);
+            frontFace.transform.localPosition = new Vector3(0f, 1.25f, -0.024f);
+            frontFace.transform.localScale = new Vector3(_barrierWidthM, _barrierHeightM, 1f);
+            _barrierFaceRenderer = frontFace.GetComponent<Renderer>();
+            Material bMat = new Material(_unlitSpriteShader);
+            bMat.mainTexture = _barrierTexture;
+            _barrierFaceRenderer.material = bMat;
+
+            // Left & right support studs
+            GameObject studL = CreateRangeBox("BarrierStudL", new Vector3(-_barrierWidthM * 0.52f, 1.1f, 0f), new Vector3(0.08f, 2.2f, 0.09f), new Color(0.28f, 0.22f, 0.16f), withCollider: false);
+            studL.transform.SetParent(_barrierRoot.transform, false);
+            GameObject studR = CreateRangeBox("BarrierStudR", new Vector3(_barrierWidthM * 0.52f, 1.1f, 0f), new Vector3(0.08f, 2.2f, 0.09f), new Color(0.28f, 0.22f, 0.16f), withCollider: false);
+            studR.transform.SetParent(_barrierRoot.transform, false);
+
+            _barrierRoot.SetActive(false);
+        }
+
+        private string GetBarrierDisplayName()
+        {
+            switch (_barrierMode)
+            {
+                case BarrierMode.Drywall: return "Drywall Wall";
+                case BarrierMode.PineWood: return "Wood 4\" Wall";
+                case BarrierMode.Ar500Armor: return "AR500 Armor";
+                default: return "None";
+            }
+        }
+
+        private void PositionAndResetBarrier()
+        {
+            if (_barrierRoot == null || _targets == null || _targets.Length == 0) return;
+
+            bool active = _barrierMode != BarrierMode.None && !_isHighArc;
+            _barrierRoot.SetActive(active);
+            if (!active)
+            {
+                Physics.SyncTransforms();
+                return;
+            }
+
+            TargetStation sel = _targets[_selectedTargetIndex];
+            // Place 4.5 m (5 yd) in front of the active bullseye target, leaving clear sightline for Scope Cam
+            float barrierZ = Mathf.Max(6f, sel.Position.z - 4.5f);
+            _barrierWidthM = Mathf.Max(1.35f, sel.SizeM * 1.45f);
+            _barrierHeightM = Mathf.Max(1.65f, sel.SizeM * 1.65f);
+
+            _barrierRoot.transform.position = new Vector3(sel.Position.x, 0f, barrierZ);
+            _barrierColliderObj.transform.localPosition = new Vector3(0f, sel.Position.y, 0f);
+            _barrierColliderObj.transform.localScale = new Vector3(_barrierWidthM, _barrierHeightM, 0.04f);
+
+            if (_barrierFaceRenderer != null)
+            {
+                _barrierFaceRenderer.transform.localPosition = new Vector3(0f, sel.Position.y, -0.024f);
+                _barrierFaceRenderer.transform.localScale = new Vector3(_barrierWidthM, _barrierHeightM, 1f);
+            }
+
+            Color32[] srcTemplate;
+            switch (_barrierMode)
+            {
+                case BarrierMode.Drywall:
+                    srcTemplate = _drywallTemplate;
+                    _barrierSurface.CustomSpec = new SurfaceSpec
+                    {
+                        HardnessJPerCm2 = 40.0,
+                        ThicknessCm = 2.54, // 2 sheets of 1/2" interior drywall
+                        RicochetMaxGrazingDeg = 0.0,
+                        RicochetSpeedRetention = 0.0,
+                        ExitScatterDeg = 1.2
+                    };
+                    break;
+                case BarrierMode.PineWood:
+                    srcTemplate = _woodTemplate;
+                    _barrierSurface.CustomSpec = new SurfaceSpec
+                    {
+                        HardnessJPerCm2 = 220.0,
+                        ThicknessCm = 10.0, // ~4" solid pine framing
+                        RicochetMaxGrazingDeg = 0.0,
+                        RicochetSpeedRetention = 0.0,
+                        ExitScatterDeg = 2.6
+                    };
+                    break;
+                default: // Ar500Armor
+                    srcTemplate = _armorTemplate;
+                    _barrierSurface.CustomSpec = new SurfaceSpec
+                    {
+                        HardnessJPerCm2 = 150000.0,
+                        ThicknessCm = 2.5,
+                        RicochetMaxGrazingDeg = 0.0,
+                        RicochetSpeedRetention = 0.0,
+                        ExitScatterDeg = 0.0
+                    };
+                    break;
+            }
+
+            Array.Copy(srcTemplate, _barrierPixels, srcTemplate.Length);
+            _barrierTexture.SetPixels32(_barrierPixels);
+            _barrierTexture.Apply(false);
+            _barrierHitCount = 0;
+
             Physics.SyncTransforms();
         }
 
@@ -809,6 +1182,7 @@ namespace StackBAGG.Downrange.WebDemo
             }
             else
             {
+                _shotSummary = $"Loaded {_presets[_selectedLoad].ShortLabel} (Hold Zero: keeping {_pitchDeg:F2}° elev).";
                 EmitTelemetry();
             }
         }
@@ -884,6 +1258,7 @@ namespace StackBAGG.Downrange.WebDemo
             }
             _pitchDeg = (float)(0.5 * (lo + hi));
             ApplyRuntimeConfig();
+            PositionAndResetBarrier();
             UpdateScopeCamera(forceEmit: false);
             _shotSummary = $"Zeroed {_presets[_selectedLoad].Label} on {target.Yards} yd bullseye ({_pitchDeg:F2}° elev).";
             EmitTelemetry();
@@ -896,6 +1271,7 @@ namespace StackBAGG.Downrange.WebDemo
             _isHighArc = true;
             _cameraMode = CameraMode.SideArc;
             ApplyRuntimeConfig();
+            PositionAndResetBarrier();
             UpdateScopeCamera(forceEmit: false);
             _shotSummary = $"33° max-range safety arc ready for {_presets[_selectedLoad].Label}. Tap FIRE!";
             EmitTelemetry();
@@ -930,6 +1306,9 @@ namespace StackBAGG.Downrange.WebDemo
             Vector3 muzzlePos = _emitter.transform.position;
             Vector3 aimDir = _emitter.transform.forward;
 
+            // Lock in this load's color slot for both 3D trail and reactive bullseye holes
+            GetOrAssignColorSlot(_selectedLoad);
+
             int pelletsToSpawn = preset.VisualPelletCap > 0
                 ? Math.Min(fullShot.PelletCount, preset.VisualPelletCap)
                 : Math.Max(1, fullShot.PelletCount);
@@ -951,6 +1330,7 @@ namespace StackBAGG.Downrange.WebDemo
                     if (id >= 0)
                     {
                         _projectileDiametersM[id] = fullShot.BulletDiameterM;
+                        _projectileLoads[id] = _selectedLoad;
                         lastId = id;
                     }
                 }
@@ -968,6 +1348,21 @@ namespace StackBAGG.Downrange.WebDemo
             _shotSummary =
                 $"{groupLabel}: {mvFps:F0} fps | Recoil {fullShot.Recoil.ImpulseNs:F2} N·s ({fullShot.Recoil.EnergyJ:F1} J) | {fullShot.AudioTag}";
             EmitTelemetry();
+        }
+
+        private Color GetProjectileColor(int id)
+        {
+            int loadIdx = _projectileLoads.TryGetValue(id, out int l) ? l : _selectedLoad;
+            int slot = _loadColorSlots.TryGetValue(loadIdx, out int s) ? s : 0;
+            Color32 c = StringHaloColors[slot];
+            return new Color(c.r / 255f, c.g / 255f, c.b / 255f, 1f);
+        }
+
+        private Color32 GetProjectileColor32(int id)
+        {
+            int loadIdx = _projectileLoads.TryGetValue(id, out int l) ? l : _selectedLoad;
+            int slot = _loadColorSlots.TryGetValue(loadIdx, out int s) ? s : 0;
+            return StringHaloColors[slot];
         }
 
         private void HandleSegment(int id, Vector3 from, Vector3 to)
@@ -989,16 +1384,19 @@ namespace StackBAGG.Downrange.WebDemo
                     }
                     _trailPoints.Remove(oldId);
                     _projectileDiametersM.Remove(oldId);
+                    _projectileLoads.Remove(oldId);
+                    _projectileBarrierPasses.Remove(oldId);
                 }
 
+                Color trailColor = GetProjectileColor(id);
                 GameObject go = new GameObject($"Trail_{id}");
                 go.layer = TrailLayer;
                 lr = go.AddComponent<LineRenderer>();
                 lr.startWidth = 0.055f;
                 lr.endWidth = 0.025f;
                 lr.material = _trailMaterial;
-                lr.startColor = GoldSupersonic;
-                lr.endColor = GoldSupersonic;
+                lr.startColor = trailColor;
+                lr.endColor = trailColor;
                 _trails[id] = lr;
                 _trailPoints[id] = new List<Vector3>(128) { from };
                 _trailOrder.Enqueue(id);
@@ -1014,7 +1412,8 @@ namespace StackBAGG.Downrange.WebDemo
         {
             if (_trails.TryGetValue(id, out LineRenderer lr) && lr != null)
             {
-                lr.endColor = CyanSubsonic;
+                Color c = lr.startColor;
+                lr.endColor = Color.Lerp(c, Color.white, 0.55f);
             }
         }
 
@@ -1024,7 +1423,65 @@ namespace StackBAGG.Downrange.WebDemo
             double fps = evt.StateAtImpact.SpeedMps / BallisticMath.MetersPerFoot;
             double energyJ = evt.Impact.ImpactEnergyJ;
             double energyFtLb = energyJ * 0.737562;
+            int projLoadIdx = _projectileLoads.TryGetValue(evt.ProjectileId, out int l) ? l : _selectedLoad;
+            Color32 haloColor = GetProjectileColor32(evt.ProjectileId);
+            Color flashTint = GetProjectileColor(evt.ProjectileId);
+            double diaM = _projectileDiametersM.TryGetValue(evt.ProjectileId, out double d)
+                ? d
+                : _presets[projLoadIdx].Ammo.BulletDiameterIn * BallisticMath.MetersPerInch;
 
+            // 1. Check Over-Penetration Safety Barrier strike first
+            if (_barrierColliderObj != null && evt.Collider != null && evt.Collider.gameObject == _barrierColliderObj)
+            {
+                bool pierced = evt.Impact.Outcome == ImpactOutcome.Penetrated;
+                double retainedPct = energyJ > 1e-6 ? Math.Max(0.0, (evt.Impact.RemainingEnergyJ / energyJ) * 100.0) : 0.0;
+                string bName = GetBarrierDisplayName();
+
+                StampBarrierMark(evt.Point, diaM, haloColor, pierced);
+                SpawnSurfaceFlash(evt.Point + new Vector3(0f, 0f, -0.03f), pierced ? 0.16f : 0.24f, pierced ? flashTint : new Color(1.0f, 0.88f, 0.35f, 0.95f));
+
+                if (pierced)
+                {
+                    _projectileBarrierPasses[evt.ProjectileId] = new BarrierPassInfo
+                    {
+                        BarrierName = bName,
+                        RetainedPct = retainedPct
+                    };
+                }
+
+                _hasHit = true;
+                _hitTargetBoard = false;
+                _hitBullseye = false;
+                _hitBarrier = true;
+                _hitBarrierName = bName;
+                _piercedBarrier = pierced;
+                _barrierRetainedPct = retainedPct;
+                _hitTarget = bName;
+                _hitRing = pierced ? $"PIERCED ({retainedPct:F0}% E)" : "STOPPED";
+                _hitDistYd = distYd;
+                _hitTofS = evt.StateAtImpact.TimeS;
+                _hitSpeedFps = fps;
+                _hitEnergyFtLb = pierced ? evt.Impact.RemainingEnergyJ * 0.737562 : energyFtLb;
+                _hitEnergyJ = pierced ? evt.Impact.RemainingEnergyJ : energyJ;
+                _hitOutcome = evt.Impact.Outcome.ToString();
+                _hitDriftIn = 0.0;
+                _hitRadiusIn = 0.0;
+                _impactSeq++;
+
+                if (!pierced && evt.ProjectileId == _trackedProjectileId)
+                {
+                    _trackedPosition = evt.Point;
+                }
+
+                _impactSummary = pierced
+                    ? $"PIERCED {bName} ({retainedPct:F0}% energy left) — continuing downrange!"
+                    : $"STOPPED by {bName} @ {distYd:F1} yd ({energyFtLb:F0} ft-lb absorbed)";
+
+                EmitTelemetry();
+                return;
+            }
+
+            // 2. Check Bullseye Target Board strike
             TargetStation sel = _targets[_selectedTargetIndex];
             double driftIn = (evt.Point.x - sel.Position.x) / BallisticMath.MetersPerInch;
 
@@ -1046,15 +1503,23 @@ namespace StackBAGG.Downrange.WebDemo
             double radiusIn = 0.0;
             string ringLabel = "";
 
+            bool cameThroughBarrier = _projectileBarrierPasses.TryGetValue(evt.ProjectileId, out BarrierPassInfo passInfo);
+
             if (isTargetBoard)
             {
-                double diaM = _projectileDiametersM.TryGetValue(evt.ProjectileId, out double d)
-                    ? d
-                    : _presets[_selectedLoad].Ammo.BulletDiameterIn * BallisticMath.MetersPerInch;
-                ringLabel = StampBulletHole(ref _targets[hitTargetIdx], evt.Point, diaM, out isBullseye, out radiusIn);
+                ringLabel = StampTargetBulletHole(
+                    ref _targets[hitTargetIdx],
+                    evt.Point,
+                    diaM,
+                    haloColor,
+                    out isBullseye,
+                    out radiusIn,
+                    out float offsetXIn,
+                    out float offsetYIn);
+                RecordTargetGroupHit(hitTargetIdx, projLoadIdx, offsetXIn, offsetYIn);
                 _targets[hitTargetIdx].FlashTimer = 0.4f;
-                SpawnTargetHitFlash(_targets[hitTargetIdx], evt.Point, isBullseye);
-                driftIn = (evt.Point.x - _targets[hitTargetIdx].Position.x) / BallisticMath.MetersPerInch;
+                SpawnTargetHitFlash(_targets[hitTargetIdx], evt.Point, isBullseye, flashTint);
+                driftIn = offsetXIn;
             }
             else
             {
@@ -1064,6 +1529,10 @@ namespace StackBAGG.Downrange.WebDemo
             _hasHit = true;
             _hitTargetBoard = isTargetBoard;
             _hitBullseye = isBullseye;
+            _hitBarrier = false;
+            _hitBarrierName = cameThroughBarrier ? passInfo.BarrierName : "";
+            _piercedBarrier = cameThroughBarrier;
+            _barrierRetainedPct = cameThroughBarrier ? passInfo.RetainedPct : 0.0;
             _hitTarget = isTargetBoard ? $"{_targets[hitTargetIdx].Yards} yd Target" : (evt.Collider != null ? evt.Collider.name : "Range");
             _hitRing = ringLabel;
             _hitDistYd = distYd;
@@ -1081,32 +1550,44 @@ namespace StackBAGG.Downrange.WebDemo
                 _trackedPosition = evt.Point;
             }
 
-            _impactSummary = isTargetBoard
-                ? $"{ringLabel} on {_hitTarget} ({radiusIn:F1}\" from center) | {evt.StateAtImpact.TimeS:F2}s | {fps:F0} fps"
-                : $"Hit {_hitTarget} @ {distYd:F1} yd | {evt.StateAtImpact.TimeS:F2}s | {fps:F0} fps | {_hitOutcome}";
+            if (isTargetBoard)
+            {
+                _impactSummary = cameThroughBarrier
+                    ? $"Pierced {passInfo.BarrierName} ({passInfo.RetainedPct:F0}% E) → {ringLabel} on {_hitTarget}"
+                    : $"{ringLabel} on {_hitTarget} ({radiusIn:F1}\" off center) | {fps:F0} fps";
+            }
+            else
+            {
+                _impactSummary = $"Hit {_hitTarget} @ {distYd:F1} yd | {evt.StateAtImpact.TimeS:F2}s | {fps:F0} fps";
+            }
 
             EmitTelemetry();
         }
 
-        private void SpawnTargetHitFlash(TargetStation station, Vector3 worldHit, bool isBullseye)
+        private void SpawnTargetHitFlash(TargetStation station, Vector3 worldHit, bool isBullseye, Color tint)
         {
-            GameObject flash = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            flash.name = "TargetHitFlash";
-            Collider col = flash.GetComponent<Collider>();
-            if (col != null) Destroy(col);
             float faceZ = station.Position.z - 0.068f;
             float half = station.SizeM * 0.48f;
             float clampedX = Mathf.Clamp(worldHit.x, station.Position.x - half, station.Position.x + half);
             float clampedY = Mathf.Clamp(worldHit.y, station.Position.y - half, station.Position.y + half);
-            flash.transform.position = new Vector3(clampedX, clampedY, faceZ);
-            flash.transform.rotation = Quaternion.identity;
-
             float baseScale = Mathf.Clamp(station.SizeM * (isBullseye ? 0.16f : 0.11f), 0.055f, 0.22f);
+            Color col = isBullseye ? new Color(1.0f, 0.94f, 0.45f, 0.95f) : new Color(tint.r, tint.g, tint.b, 0.9f);
+            SpawnSurfaceFlash(new Vector3(clampedX, clampedY, faceZ), baseScale, col);
+        }
+
+        private void SpawnSurfaceFlash(Vector3 pos, float baseScale, Color col)
+        {
+            GameObject flash = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            flash.name = "SurfaceHitFlash";
+            Collider colComp = flash.GetComponent<Collider>();
+            if (colComp != null) Destroy(colComp);
+            flash.transform.position = pos;
+            flash.transform.rotation = Quaternion.identity;
             flash.transform.localScale = new Vector3(baseScale, baseScale, 1f);
 
             Material mat = new Material(_unlitSpriteShader);
             mat.mainTexture = _flashTexture;
-            mat.color = isBullseye ? new Color(1.0f, 0.94f, 0.45f, 0.95f) : new Color(0.92f, 1.0f, 0.42f, 0.85f);
+            mat.color = col;
             Renderer r = flash.GetComponent<Renderer>();
             if (r != null) r.material = mat;
 
@@ -1162,6 +1643,11 @@ namespace StackBAGG.Downrange.WebDemo
             _trailPoints.Clear();
             _trailOrder.Clear();
             _projectileDiametersM.Clear();
+            _projectileLoads.Clear();
+            _projectileBarrierPasses.Clear();
+            _loadColorSlots.Clear();
+            _targetGroups.Clear();
+            _firedLoadOrder.Clear();
 
             while (_impactMarkers.Count > 0)
             {
@@ -1170,7 +1656,6 @@ namespace StackBAGG.Downrange.WebDemo
             }
             ClearImpactFlashes();
 
-            // Patch every bullseye target clean again!
             if (_targets != null)
             {
                 for (int i = 0; i < _targets.Length; i++)
@@ -1179,12 +1664,16 @@ namespace StackBAGG.Downrange.WebDemo
                 }
             }
 
+            PositionAndResetBarrier();
+
             _hasTrackedProjectile = false;
             _hasHit = false;
             _hitTargetBoard = false;
             _hitBullseye = false;
+            _hitBarrier = false;
+            _piercedBarrier = false;
             _hitRing = "";
-            _impactSummary = "Range & targets cleared.";
+            _impactSummary = "Range, targets & groups cleared.";
             EmitTelemetry();
         }
 
@@ -1206,7 +1695,6 @@ namespace StackBAGG.Downrange.WebDemo
             _lastScreenW = sw;
             _lastScreenH = sh;
 
-            // Compute a crisp square PiP viewport in the top-right corner of the canvas
             float marginPx = Mathf.Clamp(Mathf.Min(sw, sh) * 0.028f, 8f, 16f);
             float boxPx = Mathf.Min(sw * 0.38f, sh * 0.44f);
             boxPx = Mathf.Clamp(boxPx, 96f, 260f);
@@ -1214,16 +1702,15 @@ namespace StackBAGG.Downrange.WebDemo
             float wNorm = boxPx / sw;
             float hNorm = boxPx / sh;
             float xNorm = 1f - wNorm - (marginPx / sw);
-            float yNorm = 1f - hNorm - (marginPx / sh); // Unity viewport Y=0 is bottom
+            float yNorm = 1f - hNorm - (marginPx / sh);
 
             _scopeCam.rect = new Rect(xNorm, yNorm, wNorm, hNorm);
 
             _scopeLeftPct = xNorm * 100f;
-            _scopeTopPct = (1f - (yNorm + hNorm)) * 100f; // CSS top%
+            _scopeTopPct = (1f - (yNorm + hNorm)) * 100f;
             _scopeWidthPct = wNorm * 100f;
             _scopeHeightPct = hNorm * 100f;
 
-            // Frame the currently selected bullseye tightly edge-to-edge
             TargetStation target = _targets[_selectedTargetIndex];
             float camDist = (target.SizeM * 0.62f) / Mathf.Tan(_scopeCam.fieldOfView * 0.5f * Mathf.Deg2Rad);
             Vector3 faceCenter = new Vector3(target.Position.x, target.Position.y, target.Position.z - 0.056f);
@@ -1247,6 +1734,7 @@ namespace StackBAGG.Downrange.WebDemo
                 loadIndex = _selectedLoad,
                 loadLabel = cur.Label,
                 firearmLabel = cur.FirearmLabel,
+                currentLoadColorHex = PeekLoadColorHex(_selectedLoad),
                 dragModel = cur.Ammo.DragModel.ToString(),
                 bc = cur.Ammo.BcImperial,
                 weightGr = cur.Ammo.BulletWeightGr,
@@ -1258,6 +1746,9 @@ namespace StackBAGG.Downrange.WebDemo
                 targetIndex = _selectedTargetIndex,
                 targetYards = selTarget.Yards,
                 isHighArc = _isHighArc,
+                holdZero = _holdZero,
+                barrierMode = (int)_barrierMode,
+                barrierName = GetBarrierDisplayName(),
                 pitchDeg = _pitchDeg,
                 yawDeg = _yawDeg,
                 crosswindMph = _crosswindMph,
@@ -1277,6 +1768,10 @@ namespace StackBAGG.Downrange.WebDemo
                 hasHit = _hasHit,
                 hitTargetBoard = _hitTargetBoard,
                 hitBullseye = _hitBullseye,
+                hitBarrier = _hitBarrier,
+                hitBarrierName = _hitBarrierName,
+                piercedBarrier = _piercedBarrier,
+                barrierRetainedPct = _barrierRetainedPct,
                 hitTarget = _hitTarget,
                 hitRing = _hitRing,
                 hitDistYd = _hitDistYd,
@@ -1287,14 +1782,14 @@ namespace StackBAGG.Downrange.WebDemo
                 hitOutcome = _hitOutcome,
                 hitDriftIn = _hitDriftIn,
                 hitRadiusIn = _hitRadiusIn,
-                impactSeq = _impactSeq
+                impactSeq = _impactSeq,
+                groups = BuildSelectedTargetGroups()
             };
             Downrange_OnTelemetry(JsonUtility.ToJson(payload));
         }
 
         private void Update()
         {
-            // Subtle frame flash on target board hit
             if (_targets != null)
             {
                 float dt = Time.unscaledDeltaTime;
@@ -1312,7 +1807,6 @@ namespace StackBAGG.Downrange.WebDemo
                 }
             }
 
-            // Animate and retire target hit flashes so impacts pop cleanly in the Scope Cam
             if (_impactFlashes.Count > 0)
             {
                 float dt = Time.unscaledDeltaTime;
@@ -1373,9 +1867,18 @@ namespace StackBAGG.Downrange.WebDemo
                 case CameraMode.TargetSpotter:
                     TargetStation st = _targets[_selectedTargetIndex];
                     Vector3 tp = st.Position;
-                    float spotDist = Mathf.Max(1.8f, st.SizeM * 2.5f);
-                    desiredPos = new Vector3(tp.x + st.SizeM * 0.35f, tp.y + 0.15f, tp.z - spotDist);
-                    lookAt = tp;
+                    if (_barrierMode != BarrierMode.None && !_isHighArc)
+                    {
+                        // Angle slightly from the side when a barrier is active so you see BOTH the barrier AND the bullseye behind it!
+                        desiredPos = new Vector3(tp.x + 4.2f, tp.y + 0.9f, tp.z - 6.8f);
+                        lookAt = new Vector3(tp.x, tp.y, tp.z - 2.2f);
+                    }
+                    else
+                    {
+                        float spotDist = Mathf.Max(1.8f, st.SizeM * 2.5f);
+                        desiredPos = new Vector3(tp.x + st.SizeM * 0.35f, tp.y + 0.15f, tp.z - spotDist);
+                        lookAt = tp;
+                    }
                     break;
 
                 case CameraMode.FollowShot:
