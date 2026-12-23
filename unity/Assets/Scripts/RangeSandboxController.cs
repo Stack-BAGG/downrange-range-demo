@@ -108,6 +108,16 @@ namespace StackBAGG.Downrange.WebDemo
         private const int TargetTexSize = 512;
         private const int MaxImpactMarkers = 40;
         private const int MaxTrails = 48;
+        private const int TrailLayer = 2; // Built-in "Ignore Raycast" layer — hidden from Scope Cam so trails never clip its lens
+
+        private struct ImpactFlash
+        {
+            public GameObject Go;
+            public Material Mat;
+            public float Age;
+            public float Duration;
+            public float BaseScale;
+        }
 
         private BallisticWorld _world;
         private FirearmEmitter _emitter;
@@ -117,6 +127,7 @@ namespace StackBAGG.Downrange.WebDemo
         private Material _trailMaterial;
         private Shader _unlitSpriteShader;
         private Color32[] _cleanBullseyeTemplate;
+        private Texture2D _flashTexture;
 
         private readonly List<LoadPreset> _presets = new List<LoadPreset>(13);
         private TargetStation[] _targets;
@@ -140,6 +151,7 @@ namespace StackBAGG.Downrange.WebDemo
         private readonly Dictionary<int, double> _projectileDiametersM = new Dictionary<int, double>();
         private readonly Queue<GameObject> _impactMarkers = new Queue<GameObject>();
         private readonly Queue<int> _trailOrder = new Queue<int>();
+        private readonly List<ImpactFlash> _impactFlashes = new List<ImpactFlash>(16);
 
         private int _trackedProjectileId = -1;
         private Vector3 _trackedPosition = new Vector3(0f, 1.524f, 0f);
@@ -176,6 +188,7 @@ namespace StackBAGG.Downrange.WebDemo
         {
             BuildPresets();
             _cleanBullseyeTemplate = GenerateBullseyeTemplate(TargetTexSize);
+            _flashTexture = GenerateImpactFlashTexture(64);
             BuildProceduralRange();
             SetupSimulation();
             UpdateScopeCamera(forceEmit: false);
@@ -191,6 +204,8 @@ namespace StackBAGG.Downrange.WebDemo
                     if (_targets[i].FaceTexture != null) Destroy(_targets[i].FaceTexture);
                 }
             }
+            if (_flashTexture != null) Destroy(_flashTexture);
+            ClearImpactFlashes();
         }
 
         // ===== Public JS SendMessage Entrypoints =====
@@ -467,6 +482,31 @@ namespace StackBAGG.Downrange.WebDemo
             return pixels;
         }
 
+        private static Texture2D GenerateImpactFlashTexture(int size)
+        {
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+            Color32[] pix = new Color32[size * size];
+            float half = size * 0.5f;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x + 0.5f - half) / half;
+                    float dy = (y + 0.5f - half) / half;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float ring = Mathf.Exp(-Mathf.Pow((r - 0.58f) / 0.16f, 2f));
+                    float core = Mathf.Clamp01(1f - r / 0.45f);
+                    float alpha = Mathf.Clamp01(Mathf.Max(ring * 0.95f, core * 0.65f)) * (r <= 1f ? 1f : 0f);
+                    pix[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
+                }
+            }
+            tex.SetPixels32(pix);
+            tex.Apply(false);
+            return tex;
+        }
+
         private void ResetTargetTexture(ref TargetStation station)
         {
             if (station.FaceTexture == null || station.FacePixels == null) return;
@@ -702,9 +742,13 @@ namespace StackBAGG.Downrange.WebDemo
             _scopeCam.depth = 10;
             _scopeCam.clearFlags = CameraClearFlags.SolidColor;
             _scopeCam.backgroundColor = new Color(0.07f, 0.10f, 0.16f);
+            _scopeCam.cullingMask = ~(1 << TrailLayer);
             _scopeCam.fieldOfView = 38f;
             _scopeCam.nearClipPlane = 0.05f;
             _scopeCam.farClipPlane = 40f;
+
+            // Ensure all procedurally created static BoxColliders are registered in PhysX broadphase immediately.
+            Physics.SyncTransforms();
         }
 
         private static void AttachCustomSurface(GameObject go, SurfaceSpec spec)
@@ -720,10 +764,14 @@ namespace StackBAGG.Downrange.WebDemo
             go.name = name;
             go.transform.position = pos;
             go.transform.localScale = scale;
+            BoxCollider box = go.GetComponent<BoxCollider>();
             if (!withCollider)
             {
-                Collider col = go.GetComponent<Collider>();
-                if (col != null) Destroy(col);
+                if (box != null) Destroy(box);
+            }
+            else if (box == null)
+            {
+                go.AddComponent<BoxCollider>();
             }
             Renderer r = go.GetComponent<Renderer>();
             if (r != null)
@@ -944,6 +992,7 @@ namespace StackBAGG.Downrange.WebDemo
                 }
 
                 GameObject go = new GameObject($"Trail_{id}");
+                go.layer = TrailLayer;
                 lr = go.AddComponent<LineRenderer>();
                 lr.startWidth = 0.055f;
                 lr.endWidth = 0.025f;
@@ -1004,6 +1053,7 @@ namespace StackBAGG.Downrange.WebDemo
                     : _presets[_selectedLoad].Ammo.BulletDiameterIn * BallisticMath.MetersPerInch;
                 ringLabel = StampBulletHole(ref _targets[hitTargetIdx], evt.Point, diaM, out isBullseye, out radiusIn);
                 _targets[hitTargetIdx].FlashTimer = 0.4f;
+                SpawnTargetHitFlash(_targets[hitTargetIdx], evt.Point, isBullseye);
                 driftIn = (evt.Point.x - _targets[hitTargetIdx].Position.x) / BallisticMath.MetersPerInch;
             }
             else
@@ -1036,6 +1086,48 @@ namespace StackBAGG.Downrange.WebDemo
                 : $"Hit {_hitTarget} @ {distYd:F1} yd | {evt.StateAtImpact.TimeS:F2}s | {fps:F0} fps | {_hitOutcome}";
 
             EmitTelemetry();
+        }
+
+        private void SpawnTargetHitFlash(TargetStation station, Vector3 worldHit, bool isBullseye)
+        {
+            GameObject flash = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            flash.name = "TargetHitFlash";
+            Collider col = flash.GetComponent<Collider>();
+            if (col != null) Destroy(col);
+            float faceZ = station.Position.z - 0.068f;
+            float half = station.SizeM * 0.48f;
+            float clampedX = Mathf.Clamp(worldHit.x, station.Position.x - half, station.Position.x + half);
+            float clampedY = Mathf.Clamp(worldHit.y, station.Position.y - half, station.Position.y + half);
+            flash.transform.position = new Vector3(clampedX, clampedY, faceZ);
+            flash.transform.rotation = Quaternion.identity;
+
+            float baseScale = Mathf.Clamp(station.SizeM * (isBullseye ? 0.16f : 0.11f), 0.055f, 0.22f);
+            flash.transform.localScale = new Vector3(baseScale, baseScale, 1f);
+
+            Material mat = new Material(_unlitSpriteShader);
+            mat.mainTexture = _flashTexture;
+            mat.color = isBullseye ? new Color(1.0f, 0.94f, 0.45f, 0.95f) : new Color(0.92f, 1.0f, 0.42f, 0.85f);
+            Renderer r = flash.GetComponent<Renderer>();
+            if (r != null) r.material = mat;
+
+            _impactFlashes.Add(new ImpactFlash
+            {
+                Go = flash,
+                Mat = mat,
+                Age = 0f,
+                Duration = 0.24f,
+                BaseScale = baseScale
+            });
+        }
+
+        private void ClearImpactFlashes()
+        {
+            for (int i = 0; i < _impactFlashes.Count; i++)
+            {
+                if (_impactFlashes[i].Go != null) Destroy(_impactFlashes[i].Go);
+                if (_impactFlashes[i].Mat != null) Destroy(_impactFlashes[i].Mat);
+            }
+            _impactFlashes.Clear();
         }
 
         private void SpawnMissMarker(Vector3 point)
@@ -1076,6 +1168,7 @@ namespace StackBAGG.Downrange.WebDemo
                 GameObject m = _impactMarkers.Dequeue();
                 if (m != null) Destroy(m);
             }
+            ClearImpactFlashes();
 
             // Patch every bullseye target clean again!
             if (_targets != null)
@@ -1216,6 +1309,34 @@ namespace StackBAGG.Downrange.WebDemo
                             _targets[i].FrameRenderer.material.color = Color.Lerp(_targets[i].FrameBaseColor, new Color(0.98f, 0.85f, 0.30f), t);
                         }
                     }
+                }
+            }
+
+            // Animate and retire target hit flashes so impacts pop cleanly in the Scope Cam
+            if (_impactFlashes.Count > 0)
+            {
+                float dt = Time.unscaledDeltaTime;
+                for (int i = _impactFlashes.Count - 1; i >= 0; i--)
+                {
+                    ImpactFlash fl = _impactFlashes[i];
+                    fl.Age += dt;
+                    if (fl.Age >= fl.Duration || fl.Go == null)
+                    {
+                        if (fl.Go != null) Destroy(fl.Go);
+                        if (fl.Mat != null) Destroy(fl.Mat);
+                        _impactFlashes.RemoveAt(i);
+                        continue;
+                    }
+                    float u = fl.Age / fl.Duration;
+                    float scale = fl.BaseScale * (0.65f + u * 1.15f);
+                    fl.Go.transform.localScale = new Vector3(scale, scale, 1f);
+                    if (fl.Mat != null)
+                    {
+                        Color c = fl.Mat.color;
+                        c.a = (1f - u) * (1f - u);
+                        fl.Mat.color = c;
+                    }
+                    _impactFlashes[i] = fl;
                 }
             }
 

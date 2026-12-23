@@ -5,17 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>StackBAGG Down Range — Interactive 3D Ballistics Range</title>
   <meta name="description" content="Mobile- and desktop-ready 3D ballistics physics sandbox powered by the open-source StackBAGG Down Range engine (G1/G7/GS drag, RK4, atmosphere, wind, and recoil). For education and firearm safety.">
-  <link rel="stylesheet" href="/styles.css?v=0.4.0">
+  <link rel="stylesheet" href="/styles.css?v=0.5.0">
 </head>
 <body>
   <header class="top-bar">
     <div class="brand-group">
       <a class="brand-link" href="https://stackbagg.com">STACKBAGG</a>
-      <span class="divider">/</span>
-      <span class="page-title">Range 3D</span>
+      <span class="divider brand-sub" aria-hidden="true">/</span>
+      <span class="page-title brand-sub">Range</span>
+      <nav class="mode-switch" aria-label="Simulator view">
+        <span class="mode-pill active" aria-current="page">3D</span>
+        <a class="mode-pill" href="https://stackbagg.com/pillars/guns/bullet-flight" title="Open 2D Bullet Flight Simulator" aria-label="2D Simulator">2D</a>
+      </nav>
     </div>
     <nav class="nav-links" aria-label="Related resources">
-      <a href="https://stackbagg.com/pillars/guns/bullet-flight">2D Sim</a>
       <a class="desktop-only" href="https://github.com/Stack-BAGG/downrange-ballistics-core" target="_blank" rel="noopener">C++ Core</a>
       <a class="desktop-only" href="https://github.com/Stack-BAGG/downrange-ballistics-unity" target="_blank" rel="noopener">Unity UPM</a>
       <button id="scope-btn" class="btn-ghost active" type="button" aria-pressed="true" title="Toggle close-up target spotting scope" disabled>Scope</button>
@@ -158,6 +161,6 @@
     </aside>
   </div>
 
-  <script src="/app.js?v=0.4.0" defer></script>
+  <script src="/app.js?v=0.5.0" defer></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.4.0";
+  var BUILD_VER = "0.5.0";
   var UNITY_TARGET = "DownRangeSandbox";
 
   var canvas = document.getElementById("unity-canvas");
@@ -60,20 +60,123 @@
     audioTag: "Standard"
   };
 
-  // ===== Procedural Web Audio Engine (zero external files, unlocks cleanly on iOS Safari tap) =====
+  // ===== Procedural Web Audio Engine (iOS Silent-Switch & Safari-safe) =====
   var RangeAudio = (function () {
     var ctx = null;
+    var masterOut = null;
     var noiseBuffer = null;
+    var silentAudio = null;
+    var silentAudioUrl = null;
+    var silentPrimed = false;
+    var isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
-    function ensureContext() {
+    function setAudioSession(mode) {
+      if (navigator.audioSession) {
+        try {
+          if (navigator.audioSession.type !== mode) {
+            navigator.audioSession.type = mode;
+          }
+          return true;
+        } catch (e) {}
+      }
+      return false;
+    }
+
+    // Request playback audio session before Unity/WebAudio initializes so iOS bypasses Silent Mode.
+    setAudioSession("playback");
+
+    function getSilentWavUrl() {
+      if (silentAudioUrl) return silentAudioUrl;
+      // 44-byte RIFF/WAVE header + 1102 silent 16-bit mono PCM samples @ 44.1 kHz (25 ms)
+      var dataBytes = 2204;
+      var buf = new ArrayBuffer(44 + dataBytes);
+      var view = new DataView(buf);
+      function writeStr(off, s) {
+        for (var i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+      }
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + dataBytes, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, 44100, true);
+      view.setUint32(28, 88200, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, dataBytes, true);
+      try {
+        silentAudioUrl = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+      } catch (e) {
+        silentAudioUrl = null;
+      }
+      return silentAudioUrl;
+    }
+
+    function primePlaybackChannel(fromGesture) {
+      if (!soundEnabled) return;
+      var hasAudioSession = setAudioSession("playback");
+      if (!fromGesture || !isIOS) return;
+
+      // On iOS 16.4+ with navigator.audioSession, a single one-shot silent <audio> play
+      // nudges WebKit to engage the Playback AVAudioSession without leaving a Lock Screen widget.
+      // On older iOS without navigator.audioSession, loop quietly while visible & unmuted.
+      if (hasAudioSession && silentPrimed) return;
+      var url = getSilentWavUrl();
+      if (!url) return;
+
+      if (!silentAudio) {
+        silentAudio = document.createElement("audio");
+        silentAudio.setAttribute("playsinline", "");
+        silentAudio.setAttribute("webkit-playsinline", "");
+        silentAudio.setAttribute("x-webkit-airplay", "deny");
+        silentAudio.preload = "auto";
+        silentAudio.loop = !hasAudioSession;
+        silentAudio.src = url;
+      }
+      try {
+        var playPromise = silentAudio.play();
+        if (playPromise && typeof playPromise.then === "function") {
+          playPromise.then(function () {
+            silentPrimed = true;
+          }).catch(function () {});
+        } else {
+          silentPrimed = true;
+        }
+      } catch (e) {}
+    }
+
+    function pauseFallbackAudio() {
+      if (silentAudio && !silentAudio.paused) {
+        try { silentAudio.pause(); } catch (e) {}
+      }
+    }
+
+    function ensureContext(fromGesture) {
       var AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
-      if (!ctx) {
+      primePlaybackChannel(fromGesture);
+
+      if (!ctx || ctx.state === "closed") {
         ctx = new AudioCtx();
+        noiseBuffer = null;
+        if (typeof ctx.createDynamicsCompressor === "function") {
+          var comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -8;
+          comp.knee.value = 12;
+          comp.ratio.value = 6;
+          comp.attack.value = 0.002;
+          comp.release.value = 0.08;
+          comp.connect(ctx.destination);
+          masterOut = comp;
+        } else {
+          masterOut = ctx.destination;
+        }
       }
-      if (ctx.state === "suspended") {
-        ctx.resume().catch(function () {});
-      }
+
       if (!noiseBuffer) {
         var len = Math.floor(ctx.sampleRate * 0.65);
         noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -82,148 +185,216 @@
           data[i] = Math.random() * 2 - 1;
         }
       }
+
+      if (ctx.state !== "running") {
+        try {
+          // Kick WebKit audio graph awake with a 1-sample silent buffer on gesture
+          if (fromGesture) {
+            var blip = ctx.createBufferSource();
+            blip.buffer = ctx.createBuffer(1, 1, 22050);
+            blip.connect(masterOut);
+            blip.start(0);
+          }
+        } catch (e) {}
+        try {
+          var p = ctx.resume();
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (e) {}
+      }
       return ctx;
     }
 
-    function playGunshot(recoilNs, suppressed, braked) {
+    function withReadyContext(fromGesture, fn) {
       if (!soundEnabled) return;
-      var c = ensureContext();
+      var c = ensureContext(fromGesture);
       if (!c) return;
-
-      var now = c.currentTime;
-      // Scale punch gently by recoil impulse (0.22 LR ~0.6 N*s up to 12 ga ~15 N*s)
-      var intensity = Math.max(0.45, Math.min(1.25, 0.55 + (recoilNs || 5) * 0.055));
-      var masterVol = suppressed ? 0.24 * intensity : (braked ? 0.55 * intensity : 0.46 * intensity);
-
-      // 1. Sharp ballistic crack (band-passed noise burst)
-      var crackSrc = c.createBufferSource();
-      crackSrc.buffer = noiseBuffer;
-      var crackFilter = c.createBiquadFilter();
-      crackFilter.type = suppressed ? "bandpass" : "highpass";
-      crackFilter.frequency.setValueAtTime(suppressed ? 1100 : (braked ? 1400 : 850), now);
-      crackFilter.Q.setValueAtTime(suppressed ? 1.8 : 0.7, now);
-
-      var crackGain = c.createGain();
-      var crackDecay = suppressed ? 0.065 : (braked ? 0.16 : 0.13);
-      crackGain.gain.setValueAtTime(0.001, now);
-      crackGain.gain.exponentialRampToValueAtTime(masterVol, now + 0.003);
-      crackGain.gain.exponentialRampToValueAtTime(0.0008, now + crackDecay);
-
-      crackSrc.connect(crackFilter);
-      crackFilter.connect(crackGain);
-      crackGain.connect(c.destination);
-      crackSrc.start(now);
-      crackSrc.stop(now + crackDecay + 0.02);
-
-      // 2. Low-frequency muzzle blast thump (pitch-swept sine)
-      var osc = c.createOscillator();
-      osc.type = "triangle";
-      var startHz = suppressed ? 140 : (190 - Math.min(60, (recoilNs || 5) * 3.5));
-      osc.frequency.setValueAtTime(startHz, now);
-      osc.frequency.exponentialRampToValueAtTime(34, now + (suppressed ? 0.055 : 0.11));
-
-      var thumpGain = c.createGain();
-      var thumpVol = suppressed ? 0.22 : Math.min(0.6, 0.35 * intensity);
-      thumpGain.gain.setValueAtTime(thumpVol, now);
-      thumpGain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.06 : 0.12));
-
-      osc.connect(thumpGain);
-      thumpGain.connect(c.destination);
-      osc.start(now);
-      osc.stop(now + 0.14);
-
-      // 3. Subtle outdoor range echo tail (non-suppressed)
-      if (!suppressed) {
-        var tailSrc = c.createBufferSource();
-        tailSrc.buffer = noiseBuffer;
-        var tailFilter = c.createBiquadFilter();
-        tailFilter.type = "lowpass";
-        tailFilter.frequency.setValueAtTime(620, now);
-        tailFilter.frequency.exponentialRampToValueAtTime(160, now + 0.42);
-
-        var tailGain = c.createGain();
-        tailGain.gain.setValueAtTime(0.001, now);
-        tailGain.gain.linearRampToValueAtTime(masterVol * 0.34, now + 0.015);
-        tailGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.44);
-
-        tailSrc.connect(tailFilter);
-        tailFilter.connect(tailGain);
-        tailGain.connect(c.destination);
-        tailSrc.start(now);
-        tailSrc.stop(now + 0.46);
+      if (c.state === "running") {
+        fn(c);
+        return;
       }
+      try {
+        var p = c.resume();
+        if (p && typeof p.then === "function") {
+          p.then(function () {
+            if (soundEnabled && c.state === "running") {
+              fn(c);
+            }
+          }).catch(function () {});
+        } else {
+          fn(c);
+        }
+      } catch (e) {}
+    }
+
+    function playGunshot(recoilNs, suppressed, braked) {
+      withReadyContext(true, function (c) {
+        var now = c.currentTime + 0.004;
+        // Scale punch gently by recoil impulse (0.22 LR ~0.6 N*s up to 12 ga ~15 N*s)
+        var intensity = Math.max(0.55, Math.min(1.25, 0.62 + (recoilNs || 5) * 0.055));
+        var masterVol = Math.min(0.95, suppressed ? 0.36 * intensity : (braked ? 0.82 * intensity : 0.72 * intensity));
+
+        // 1. Sharp ballistic crack (band/high-passed noise burst)
+        var crackSrc = c.createBufferSource();
+        crackSrc.buffer = noiseBuffer;
+        var crackFilter = c.createBiquadFilter();
+        crackFilter.type = suppressed ? "bandpass" : "highpass";
+        crackFilter.frequency.setValueAtTime(suppressed ? 1100 : (braked ? 1200 : 720), now);
+        crackFilter.Q.setValueAtTime(suppressed ? 1.6 : 0.7, now);
+
+        var crackGain = c.createGain();
+        var crackDecay = suppressed ? 0.075 : (braked ? 0.18 : 0.15);
+        crackGain.gain.setValueAtTime(0.001, now);
+        crackGain.gain.exponentialRampToValueAtTime(masterVol, now + 0.003);
+        crackGain.gain.exponentialRampToValueAtTime(0.0008, now + crackDecay);
+
+        crackSrc.connect(crackFilter);
+        crackFilter.connect(crackGain);
+        crackGain.connect(masterOut);
+        crackSrc.start(now);
+        crackSrc.stop(now + crackDecay + 0.02);
+
+        // 2. Mid/low muzzle blast punch (audible even on small phone speakers)
+        var osc = c.createOscillator();
+        osc.type = "triangle";
+        var startHz = suppressed ? 210 : (310 - Math.min(80, (recoilNs || 5) * 4.5));
+        osc.frequency.setValueAtTime(startHz, now);
+        osc.frequency.exponentialRampToValueAtTime(52, now + (suppressed ? 0.06 : 0.12));
+
+        var thumpGain = c.createGain();
+        var thumpVol = suppressed ? 0.32 : Math.min(0.85, 0.56 * intensity);
+        thumpGain.gain.setValueAtTime(thumpVol, now);
+        thumpGain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.065 : 0.13));
+
+        osc.connect(thumpGain);
+        thumpGain.connect(masterOut);
+        osc.start(now);
+        osc.stop(now + 0.15);
+
+        // 3. Outdoor range echo tail (non-suppressed)
+        if (!suppressed) {
+          var tailSrc = c.createBufferSource();
+          tailSrc.buffer = noiseBuffer;
+          var tailFilter = c.createBiquadFilter();
+          tailFilter.type = "lowpass";
+          tailFilter.frequency.setValueAtTime(920, now);
+          tailFilter.frequency.exponentialRampToValueAtTime(190, now + 0.42);
+
+          var tailGain = c.createGain();
+          tailGain.gain.setValueAtTime(0.001, now);
+          tailGain.gain.linearRampToValueAtTime(masterVol * 0.42, now + 0.014);
+          tailGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.44);
+
+          tailSrc.connect(tailFilter);
+          tailFilter.connect(tailGain);
+          tailGain.connect(masterOut);
+          tailSrc.start(now);
+          tailSrc.stop(now + 0.46);
+        }
+      });
     }
 
     function playSteelPing(distYd) {
-      if (!soundEnabled) return;
-      var c = ensureContext();
-      if (!c) return;
-
-      var now = c.currentTime;
-      var atten = Math.max(0.18, Math.min(0.45, 0.42 - (distYd || 100) * 0.00045));
-      var freqs = [2080, 3260, 4780];
-      for (var i = 0; i < freqs.length; i++) {
-        var osc = c.createOscillator();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(freqs[i], now);
-        var g = c.createGain();
-        var vol = atten / (i + 1.3);
-        var decay = 0.42 - i * 0.09;
-        g.gain.setValueAtTime(0.0008, now);
-        g.gain.exponentialRampToValueAtTime(vol, now + 0.004);
-        g.gain.exponentialRampToValueAtTime(0.0005, now + decay);
-        osc.connect(g);
-        g.connect(c.destination);
-        osc.start(now);
-        osc.stop(now + decay + 0.02);
-      }
+      withReadyContext(false, function (c) {
+        var now = c.currentTime + 0.004;
+        var atten = Math.max(0.24, Math.min(0.58, 0.54 - (distYd || 100) * 0.00045));
+        var freqs = [2080, 3260, 4780];
+        for (var i = 0; i < freqs.length; i++) {
+          var osc = c.createOscillator();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freqs[i], now);
+          var g = c.createGain();
+          var vol = atten / (i + 1.25);
+          var decay = 0.42 - i * 0.09;
+          g.gain.setValueAtTime(0.0008, now);
+          g.gain.exponentialRampToValueAtTime(vol, now + 0.004);
+          g.gain.exponentialRampToValueAtTime(0.0005, now + decay);
+          osc.connect(g);
+          g.connect(masterOut);
+          osc.start(now);
+          osc.stop(now + decay + 0.02);
+        }
+      });
     }
 
     function playDirtThud() {
-      if (!soundEnabled) return;
-      var c = ensureContext();
-      if (!c) return;
-
-      var now = c.currentTime;
-      var src = c.createBufferSource();
-      src.buffer = noiseBuffer;
-      var lp = c.createBiquadFilter();
-      lp.type = "lowpass";
-      lp.frequency.setValueAtTime(240, now);
-      var g = c.createGain();
-      g.gain.setValueAtTime(0.16, now);
-      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.09);
-      src.connect(lp);
-      lp.connect(g);
-      g.connect(c.destination);
-      src.start(now);
-      src.stop(now + 0.11);
+      withReadyContext(false, function (c) {
+        var now = c.currentTime + 0.004;
+        var src = c.createBufferSource();
+        src.buffer = noiseBuffer;
+        var lp = c.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(340, now);
+        var g = c.createGain();
+        g.gain.setValueAtTime(0.28, now);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.1);
+        src.connect(lp);
+        lp.connect(g);
+        g.connect(masterOut);
+        src.start(now);
+        src.stop(now + 0.12);
+      });
     }
 
     function playPaperPunch() {
-      if (!soundEnabled) return;
-      var c = ensureContext();
-      if (!c) return;
-
-      var now = c.currentTime;
-      var src = c.createBufferSource();
-      src.buffer = noiseBuffer;
-      var bp = c.createBiquadFilter();
-      bp.type = "bandpass";
-      bp.frequency.setValueAtTime(1600, now);
-      bp.Q.setValueAtTime(1.5, now);
-      var g = c.createGain();
-      g.gain.setValueAtTime(0.24, now);
-      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(c.destination);
-      src.start(now);
-      src.stop(now + 0.07);
+      withReadyContext(false, function (c) {
+        var now = c.currentTime + 0.004;
+        var src = c.createBufferSource();
+        src.buffer = noiseBuffer;
+        var bp = c.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(1600, now);
+        bp.Q.setValueAtTime(1.5, now);
+        var g = c.createGain();
+        g.gain.setValueAtTime(0.36, now);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.06);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(masterOut);
+        src.start(now);
+        src.stop(now + 0.08);
+      });
     }
 
+    function unlock() {
+      if (!soundEnabled) return;
+      ensureContext(true);
+    }
+
+    function setMuted(muted) {
+      if (muted) {
+        pauseFallbackAudio();
+      } else {
+        unlock();
+      }
+    }
+
+    function handleGestureUnlock() {
+      if (!soundEnabled) return;
+      if (ctx && ctx.state === "running" && (!isIOS || silentPrimed)) return;
+      unlock();
+    }
+
+    document.addEventListener("touchstart", handleGestureUnlock, true);
+    document.addEventListener("touchend", handleGestureUnlock, true);
+    document.addEventListener("pointerdown", handleGestureUnlock, true);
+    document.addEventListener("click", handleGestureUnlock, true);
+    document.addEventListener("keydown", handleGestureUnlock, true);
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) {
+        silentPrimed = false;
+        pauseFallbackAudio();
+      } else if (soundEnabled && ctx && ctx.state !== "running") {
+        setAudioSession("playback");
+        try {
+          var p = ctx.resume();
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (e) {}
+      }
+    });
+
     return {
-      unlock: ensureContext,
+      unlock: unlock,
+      setMuted: setMuted,
       playGunshot: playGunshot,
       playSteelPing: playSteelPing,
       playPaperPunch: playPaperPunch,
@@ -403,7 +574,7 @@
     soundBtn.textContent = soundEnabled ? "Sound" : "Muted";
     soundBtn.classList.toggle("active", soundEnabled);
     soundBtn.setAttribute("aria-pressed", soundEnabled ? "true" : "false");
-    if (soundEnabled) RangeAudio.unlock();
+    RangeAudio.setMuted(!soundEnabled);
   });
   soundBtn.classList.add("active");
 
@@ -431,7 +602,8 @@
   btnFire5.addEventListener("click", function () {
     cancelBurst();
     RangeAudio.unlock();
-    for (var i = 0; i < 5; i++) {
+    fireSingleShot();
+    for (var i = 1; i < 5; i++) {
       (function (idx) {
         var t = setTimeout(function () {
           fireSingleShot();

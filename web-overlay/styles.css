@@ -40,7 +40,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: max(8px, env(safe-area-inset-top)) 14px 8px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -50,8 +51,8 @@ body {
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .brand-link {
@@ -74,11 +75,49 @@ body {
   white-space: nowrap;
 }
 
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+
+.mode-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  text-decoration: none;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+a.mode-pill:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.mode-pill.active {
+  background: var(--gold);
+  color: #0b1120;
+}
+
 .nav-links {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .nav-links a {
@@ -650,5 +689,38 @@ body {
   .pill-btn {
     min-height: 42px;
     font-size: 0.8rem;
+  }
+}
+
+@media (max-width: 540px) {
+  .brand-sub {
+    display: none;
+  }
+
+  .top-bar {
+    gap: 6px;
+  }
+
+  .brand-group {
+    gap: 6px;
+  }
+
+  .brand-link {
+    font-size: 0.82rem;
+    letter-spacing: 0.06em;
+  }
+
+  .mode-pill {
+    padding: 3px 7px;
+    font-size: 0.72rem;
+  }
+
+  .nav-links {
+    gap: 5px;
+  }
+
+  .btn-ghost {
+    padding: 4px 7px;
+    font-size: 0.72rem;
   }
 }

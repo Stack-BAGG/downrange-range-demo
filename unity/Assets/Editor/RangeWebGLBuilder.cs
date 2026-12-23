@@ -51,12 +51,13 @@ public static class RangeWebGLBuilder
         RangeSandboxController controller = root.AddComponent<RangeSandboxController>();
         controller.TrailShaderKeepAlive = trailMat;
 
-        // Keep Standard shader in WebGL build for runtime GameObject.CreatePrimitive calls.
+        // Keep Standard shader and BoxCollider in WebGL build for runtime GameObject.CreatePrimitive calls.
         GameObject keepAlive = GameObject.CreatePrimitive(PrimitiveType.Cube);
         keepAlive.name = "ShaderKeepAlive";
         keepAlive.transform.position = new Vector3(0f, -200f, 0f);
         keepAlive.transform.localScale = Vector3.one * 0.01f;
-        UnityEngine.Object.DestroyImmediate(keepAlive.GetComponent<Collider>());
+        BoxCollider keepCol = keepAlive.GetComponent<BoxCollider>();
+        if (keepCol != null) keepCol.enabled = false;
 
         EditorSceneManager.SaveScene(scene, scenePath);
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(scenePath, true) };
@@ -73,7 +74,7 @@ public static class RangeWebGLBuilder
         // on every static host without Content-Encoding proxy conflicts.
         PlayerSettings.companyName = "StackBAGG";
         PlayerSettings.productName = "DownRange3D";
-        PlayerSettings.bundleVersion = "0.4.0";
+        PlayerSettings.bundleVersion = "0.5.0";
         PlayerSettings.defaultWebScreenWidth = 1280;
         PlayerSettings.defaultWebScreenHeight = 720;
         PlayerSettings.runInBackground = true;
