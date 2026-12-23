@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.7.1";
+  var BUILD_VER = "0.8.0";
   var UNITY_TARGET = "DownRangeSandbox";
 
   // Swallow unrelated browser-injected errors (e.g., Brave/Firefox iOS `__firefox__` WKWebView hooks
