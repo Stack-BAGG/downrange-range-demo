@@ -188,7 +188,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void BuildSkyDome()
         {
-            _skyDomeMesh = CreateInsideOutSphereMesh(24, 14, 1800f);
+            _skyDomeMesh = CreateInsideOutSphereMesh(24, 14, 3800f);
             GameObject dome = new GameObject("OutdoorSkyDome");
             MeshFilter mf = dome.AddComponent<MeshFilter>();
             mf.sharedMesh = _skyDomeMesh;

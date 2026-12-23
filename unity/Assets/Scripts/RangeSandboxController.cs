@@ -82,6 +82,24 @@ namespace StackBAGG.Downrange.WebDemo
             public double RetainedPct;
         }
 
+        private struct TrailTrack
+        {
+            public LineRenderer Lr;
+            public Vector3 LastCommitted;
+            public int CommittedCount;
+            public bool IsHighArc;
+        }
+
+        private struct ActiveFlightInfo
+        {
+            public ProjectileState InitialState;
+            public EffectiveShot Shot;
+            public bool HadWind;
+            public bool IsHighArc;
+            public Vector3 LastPos;
+            public double SimTimeS;
+        }
+
         [Serializable]
         private struct GroupStatPayload
         {
@@ -98,6 +116,7 @@ namespace StackBAGG.Downrange.WebDemo
         [Serializable]
         private struct TelemetryPayload
         {
+            public bool ready;
             public int loadIndex;
             public string loadLabel;
             public string firearmLabel;
@@ -133,6 +152,11 @@ namespace StackBAGG.Downrange.WebDemo
             public float scopeHeightPct;
             public string shotSummary;
             public string impactSummary;
+            public bool inFlight;
+            public bool timedOut;
+            public double flightDistYd;
+            public double flightAltFt;
+            public double flightTofS;
             public bool hasHit;
             public bool hitTargetBoard;
             public bool hitBullseye;
@@ -158,6 +182,7 @@ namespace StackBAGG.Downrange.WebDemo
         private const int BarrierTexSize = 256;
         private const int MaxImpactMarkers = 40;
         private const int MaxTrails = 48;
+        private const int MaxTrailVertices = 240;
         private const int TrailLayer = 2; // Built-in "Ignore Raycast" layer — hidden from Scope Cam
 
         // High-contrast, colorblind-friendly string palette for side-by-side load comparison
@@ -179,6 +204,11 @@ namespace StackBAGG.Downrange.WebDemo
 
         private BallisticWorld _world;
         private FirearmEmitter _emitter;
+        private ModificationProfile _supModProfile;
+        private ModificationProfile _brakeModProfile;
+        private ModificationProfile[] _modSingleSup;
+        private ModificationProfile[] _modSingleBrake;
+        private ModificationProfile[] _modBoth;
         private Camera _cam;
         private Camera _scopeCam;
         private Light _sunLight;
@@ -188,6 +218,7 @@ namespace StackBAGG.Downrange.WebDemo
         private Shader _unlitSpriteShader;
         private Color32[] _cleanBullseyeTemplate;
         private Texture2D _flashTexture;
+        private bool _isReady;
 
         private Vector3 _camBasePos = new Vector3(0f, 2.05f, -3.4f);
         private Quaternion _camBaseRot = Quaternion.identity;
@@ -228,8 +259,8 @@ namespace StackBAGG.Downrange.WebDemo
         private float _pitchDeg;
         private float _yawDeg;
 
-        private readonly Dictionary<int, LineRenderer> _trails = new Dictionary<int, LineRenderer>();
-        private readonly Dictionary<int, List<Vector3>> _trailPoints = new Dictionary<int, List<Vector3>>();
+        private readonly Dictionary<int, TrailTrack> _trails = new Dictionary<int, TrailTrack>();
+        private readonly Dictionary<int, ActiveFlightInfo> _activeFlights = new Dictionary<int, ActiveFlightInfo>();
         private readonly Dictionary<int, double> _projectileDiametersM = new Dictionary<int, double>();
         private readonly Dictionary<int, int> _projectileLoads = new Dictionary<int, int>();
         private readonly Dictionary<int, BarrierPassInfo> _projectileBarrierPasses = new Dictionary<int, BarrierPassInfo>();
@@ -253,6 +284,12 @@ namespace StackBAGG.Downrange.WebDemo
 
         private string _shotSummary = "Zeroed on 100 yd bullseye. Tap FIRE to punch holes on target.";
         private string _impactSummary = "Switch loads without clearing to compare color-coded 5-shot spreads.";
+        private bool _inFlight;
+        private bool _timedOut;
+        private double _flightDistYd;
+        private double _flightAltFt;
+        private double _flightTofS;
+        private float _flightUiTimer;
         private bool _hasHit;
         private bool _hitTargetBoard;
         private bool _hitBullseye;
@@ -272,9 +309,20 @@ namespace StackBAGG.Downrange.WebDemo
         private double _hitRadiusIn;
         private int _impactSeq;
 
+        private void Awake()
+        {
+            if (_presets.Count == 0)
+            {
+                BuildPresets();
+            }
+        }
+
         private void Start()
         {
-            BuildPresets();
+            if (_presets.Count == 0)
+            {
+                BuildPresets();
+            }
             _cleanBullseyeTemplate = GenerateBullseyeTemplate(TargetTexSize);
             _drywallTemplate = GenerateBarrierTemplate(BarrierTexSize, BarrierMode.Drywall);
             _woodTemplate = GenerateBarrierTemplate(BarrierTexSize, BarrierMode.PineWood);
@@ -283,7 +331,8 @@ namespace StackBAGG.Downrange.WebDemo
             BuildProceduralRange();
             SetupSimulation();
             UpdateScopeCamera(forceEmit: false);
-            SelectLoad(6, autoZero: true); // .223 Rem 55 gr FMJ zeroed on 100 yd bullseye
+            _isReady = true;
+            SelectLoad(6, autoZero: true); // .223 Rem 55 gr FMJ zeroed on 100 yd bullseye + emits ready:true
         }
 
         private void OnDestroy()
@@ -297,6 +346,8 @@ namespace StackBAGG.Downrange.WebDemo
             }
             if (_barrierTexture != null) Destroy(_barrierTexture);
             if (_flashTexture != null) Destroy(_flashTexture);
+            if (_supModProfile != null) Destroy(_supModProfile);
+            if (_brakeModProfile != null) Destroy(_brakeModProfile);
             ClearImpactFlashes();
             _vfx?.Dispose();
             _art?.Dispose();
@@ -306,6 +357,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSelectLoad(string indexStr)
         {
+            if (!_isReady) return;
             if (int.TryParse(indexStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
             {
                 SelectLoad(idx, autoZero: !_holdZero);
@@ -314,6 +366,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsZeroTarget(string targetIdxStr)
         {
+            if (!_isReady) return;
             if (!int.TryParse(targetIdxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx)) return;
             if (idx == 4)
             {
@@ -327,6 +380,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetHoldZero(string flagStr)
         {
+            if (!_isReady) return;
             _holdZero = ParseBool(flagStr);
             _shotSummary = _holdZero
                 ? "Hold Zero ON: switching loads keeps current elevation so you can compare drop."
@@ -336,6 +390,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetBarrierMode(string modeIdxStr)
         {
+            if (!_isReady) return;
             if (!int.TryParse(modeIdxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int m)) return;
             _barrierMode = (BarrierMode)Mathf.Clamp(m, 0, 3);
             if (_barrierMode != BarrierMode.None && _isHighArc)
@@ -351,6 +406,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetPitch(string degStr)
         {
+            if (!_isReady) return;
             if (float.TryParse(degStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float deg))
             {
                 _pitchDeg = Mathf.Clamp(deg, -1.5f, 35f);
@@ -363,6 +419,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetYaw(string degStr)
         {
+            if (!_isReady) return;
             if (float.TryParse(degStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float deg))
             {
                 _yawDeg = Mathf.Clamp(deg, -12f, 12f);
@@ -373,6 +430,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetCrosswind(string mphStr)
         {
+            if (!_isReady) return;
             if (float.TryParse(mphStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float mph))
             {
                 _crosswindMph = Mathf.Clamp(Mathf.Round(mph), 0f, 25f);
@@ -383,6 +441,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetHighHotAir(string flagStr)
         {
+            if (!_isReady) return;
             _highHotAir = ParseBool(flagStr);
             ApplyRuntimeConfig();
             EmitTelemetry();
@@ -390,6 +449,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetSuppressor(string flagStr)
         {
+            if (!_isReady) return;
             _suppressor = ParseBool(flagStr);
             ApplyRuntimeConfig();
             EmitTelemetry();
@@ -397,6 +457,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetMuzzleBrake(string flagStr)
         {
+            if (!_isReady) return;
             _muzzleBrake = ParseBool(flagStr);
             ApplyRuntimeConfig();
             EmitTelemetry();
@@ -404,6 +465,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetSlowMo(string flagStr)
         {
+            if (!_isReady) return;
             _slowMo = ParseBool(flagStr);
             ApplyRuntimeConfig();
             EmitTelemetry();
@@ -411,6 +473,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetGoldenHour(string flagStr)
         {
+            if (!_isReady) return;
             _goldenHour = ParseBool(flagStr);
             _art?.ApplyLightingPreset(_sunLight, _cam, _goldenHour);
             EmitTelemetry();
@@ -418,6 +481,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetCameraMode(string modeIdxStr)
         {
+            if (!_isReady) return;
             if (int.TryParse(modeIdxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int m))
             {
                 _cameraMode = (CameraMode)Mathf.Clamp(m, 0, 3);
@@ -428,6 +492,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsSetScopeEnabled(string flagStr)
         {
+            if (!_isReady) return;
             _scopeEnabled = ParseBool(flagStr);
             UpdateScopeCamera(forceEmit: false);
             EmitTelemetry();
@@ -435,6 +500,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsFire(string countStr)
         {
+            if (!_isReady) return;
             int count = 1;
             if (int.TryParse(countStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
             {
@@ -445,6 +511,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         public void JsClear(string unused)
         {
+            if (!_isReady) return;
             ClearRange();
         }
 
@@ -904,13 +971,14 @@ namespace StackBAGG.Downrange.WebDemo
                 ExitScatterDeg = 0.0
             };
 
-            Material turfMat = _art.CreateTurfMaterial(new Vector2(240f, 1600f));
+            Material turfMat = _art.CreateTurfMaterial(new Vector2(1000f, 2000f));
             Material gravelMat = _art.CreateGravelMaterial(new Vector2(3.5f, 130f));
             Material sideBermMat = _art.CreateDirtMaterial(new Vector2(45f, 2f));
             Material backstopMat = _art.CreateDirtMaterial(new Vector2(14f, 5f));
             Material postWoodMat = _art.CreateWoodMaterial(new Vector2(1f, 3f), new Color(0.68f, 0.56f, 0.42f));
 
-            GameObject ground = CreateRangeBox("RangeFloor", new Vector3(0f, -1.0f, 7500f), new Vector3(2400f, 2f, 16000f), Color.white);
+            // 10 km wide x 20 km long ground collider ensures max-range 33-deg arcs at +/-12 deg yaw + 25 mph wind always hit ground
+            GameObject ground = CreateRangeBox("RangeFloor", new Vector3(0f, -1.0f, 9500f), new Vector3(10000f, 2f, 20000f), Color.white);
             ground.GetComponent<Renderer>().sharedMaterial = turfMat;
             AttachCustomSurface(ground, earthBackstop);
 
@@ -1013,7 +1081,7 @@ namespace StackBAGG.Downrange.WebDemo
             }
             _cam.depth = 0;
             _cam.clearFlags = CameraClearFlags.SolidColor;
-            _cam.farClipPlane = 4500f;
+            _cam.farClipPlane = 5500f;
             _cam.nearClipPlane = 0.15f;
             _camBasePos = _cam.transform.position;
             _camBaseRot = _cam.transform.rotation;
@@ -1207,6 +1275,24 @@ namespace StackBAGG.Downrange.WebDemo
             _emitter.World = _world;
             _emitter.Firearm = ScriptableObject.CreateInstance<FirearmProfile>();
             _emitter.Ammo = ScriptableObject.CreateInstance<AmmoProfile>();
+
+            // Preallocate reusable ModificationProfiles (avoids native ScriptableObject leaks on slider drags)
+            _supModProfile = ScriptableObject.CreateInstance<ModificationProfile>();
+            _supModProfile.Spec = ModSpec.Default;
+            _supModProfile.Spec.DeltaMassKg = 0.42;
+            _supModProfile.Spec.MuzzleVelocityDeltaFps = 20.0;
+            _supModProfile.Spec.GasRecoilMultiplier = 0.72;
+            _supModProfile.Spec.AudioTag = AudioTag.Suppressed;
+
+            _brakeModProfile = ScriptableObject.CreateInstance<ModificationProfile>();
+            _brakeModProfile.Spec = ModSpec.Default;
+            _brakeModProfile.Spec.DeltaMassKg = 0.11;
+            _brakeModProfile.Spec.GasRecoilMultiplier = 0.65;
+            _brakeModProfile.Spec.AudioTag = AudioTag.Braked;
+
+            _modSingleSup = new[] { _supModProfile };
+            _modSingleBrake = new[] { _brakeModProfile };
+            _modBoth = new[] { _supModProfile, _brakeModProfile };
         }
 
         private void SelectLoad(int index, bool autoZero)
@@ -1227,31 +1313,27 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void ApplyRuntimeConfig()
         {
+            if (_presets.Count == 0 || _emitter == null || _world == null) return;
             LoadPreset preset = _presets[_selectedLoad];
             _emitter.Firearm.Spec = preset.Firearm;
             _emitter.Ammo.Spec = preset.Ammo;
 
-            List<ModificationProfile> mods = new List<ModificationProfile>(2);
-            if (_suppressor)
+            if (_suppressor && _muzzleBrake)
             {
-                ModificationProfile sup = ScriptableObject.CreateInstance<ModificationProfile>();
-                sup.Spec = ModSpec.Default;
-                sup.Spec.DeltaMassKg = 0.42;
-                sup.Spec.MuzzleVelocityDeltaFps = 20.0;
-                sup.Spec.GasRecoilMultiplier = 0.72;
-                sup.Spec.AudioTag = AudioTag.Suppressed;
-                mods.Add(sup);
+                _emitter.Modifications = _modBoth;
             }
-            if (_muzzleBrake)
+            else if (_suppressor)
             {
-                ModificationProfile brake = ScriptableObject.CreateInstance<ModificationProfile>();
-                brake.Spec = ModSpec.Default;
-                brake.Spec.DeltaMassKg = 0.11;
-                brake.Spec.GasRecoilMultiplier = 0.65;
-                brake.Spec.AudioTag = AudioTag.Braked;
-                mods.Add(brake);
+                _emitter.Modifications = _modSingleSup;
             }
-            _emitter.Modifications = mods.Count > 0 ? mods.ToArray() : null;
+            else if (_muzzleBrake)
+            {
+                _emitter.Modifications = _modSingleBrake;
+            }
+            else
+            {
+                _emitter.Modifications = null;
+            }
 
             double windMps = _crosswindMph * 0.44704;
             _world.RuntimeEnvironment = new EnvironmentSpec
@@ -1268,8 +1350,11 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void ZeroToTarget(int targetIdx)
         {
+            if (_targets == null || _targets.Length == 0 || _emitter == null) return;
             _selectedTargetIndex = Mathf.Clamp(targetIdx, 0, _targets.Length - 1);
             _isHighArc = false;
+            _hasHit = false;
+            _timedOut = false;
             TargetStation target = _targets[_selectedTargetIndex];
             Vector3 muzzle = _emitter.transform.position;
             Vector3 toTarget = target.Position - muzzle;
@@ -1297,9 +1382,13 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void SetHighAngleSafetyArc()
         {
+            if (_presets.Count == 0) return;
             _yawDeg = 0f;
             _pitchDeg = 33f;
             _isHighArc = true;
+            _slowMo = false; // Ensure 25-38 s high-angle flight runs at 1x real-time instead of 3+ min
+            _hasHit = false;
+            _timedOut = false;
             _cameraMode = CameraMode.SideArc;
             ApplyRuntimeConfig();
             PositionAndResetBarrier();
@@ -1331,11 +1420,16 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void FireShots(int count)
         {
+            if (_presets.Count == 0 || _emitter == null || _world == null) return;
             LoadPreset preset = _presets[_selectedLoad];
             EffectiveShot fullShot = _emitter.ResolveCurrentShot();
             EnvironmentSpec env = _world.CurrentEnvironment;
             Vector3 muzzlePos = _emitter.transform.position;
             Vector3 aimDir = _emitter.transform.forward;
+
+            // Clear stale previous hit readout immediately when a new shot begins
+            _hasHit = false;
+            _timedOut = false;
 
             // Lock in this load's color slot for both 3D trail and reactive bullseye holes
             GetOrAssignColorSlot(_selectedLoad);
@@ -1362,6 +1456,15 @@ namespace StackBAGG.Downrange.WebDemo
                     {
                         _projectileDiametersM[id] = fullShot.BulletDiameterM;
                         _projectileLoads[id] = _selectedLoad;
+                        _activeFlights[id] = new ActiveFlightInfo
+                        {
+                            InitialState = st,
+                            Shot = fullShot,
+                            HadWind = _crosswindMph > 0.001f,
+                            IsHighArc = _isHighArc,
+                            LastPos = muzzlePos,
+                            SimTimeS = 0.0
+                        };
                         lastId = id;
                     }
                 }
@@ -1372,6 +1475,11 @@ namespace StackBAGG.Downrange.WebDemo
                 _trackedProjectileId = lastId;
                 _trackedPosition = muzzlePos;
                 _hasTrackedProjectile = true;
+                _inFlight = true;
+                _flightDistYd = 0.0;
+                _flightAltFt = muzzlePos.y / BallisticMath.MetersPerFoot;
+                _flightTofS = 0.0;
+                _flightUiTimer = 0f;
             }
 
             // Muzzle flash + downwind propellant smoke + physically scaled recoil camera kick
@@ -1410,31 +1518,45 @@ namespace StackBAGG.Downrange.WebDemo
                 _trackedPosition = to;
             }
 
-            _vfx?.UpdateBulletHead(id, from, to);
+            bool highArcShot = _isHighArc;
+            if (_activeFlights.TryGetValue(id, out ActiveFlightInfo fl))
+            {
+                fl.LastPos = to;
+                double subDt = Time.fixedDeltaTime / Mathf.Max(1, _world != null ? _world.SubStepsPerFixedUpdate : 3);
+                fl.SimTimeS += subDt;
+                if (_crosswindMph > 0.001f) fl.HadWind = true;
+                highArcShot = fl.IsHighArc;
+                _activeFlights[id] = fl;
+            }
 
-            if (!_trails.TryGetValue(id, out LineRenderer lr))
+            _vfx?.UpdateBulletHead(id, from, to, highArcShot);
+
+            if (!_trails.TryGetValue(id, out TrailTrack track) || track.Lr == null)
             {
                 while (_trailOrder.Count >= MaxTrails)
                 {
                     int oldId = _trailOrder.Dequeue();
-                    if (_trails.TryGetValue(oldId, out LineRenderer oldLr))
+                    if (_trails.TryGetValue(oldId, out TrailTrack oldTrack))
                     {
-                        if (oldLr != null) Destroy(oldLr.gameObject);
+                        if (oldTrack.Lr != null) Destroy(oldTrack.Lr.gameObject);
                         _trails.Remove(oldId);
                     }
                     _vfx?.RemoveBulletHead(oldId);
-                    _trailPoints.Remove(oldId);
                     _projectileDiametersM.Remove(oldId);
                     _projectileLoads.Remove(oldId);
                     _projectileBarrierPasses.Remove(oldId);
+                    if (oldId != _trackedProjectileId)
+                    {
+                        _activeFlights.Remove(oldId);
+                    }
                 }
 
                 Color trailColor = GetProjectileColor(id);
                 GameObject go = new GameObject($"Trail_{id}");
                 go.layer = TrailLayer;
-                lr = go.AddComponent<LineRenderer>();
-                lr.startWidth = 0.016f;
-                lr.endWidth = 0.052f;
+                LineRenderer lr = go.AddComponent<LineRenderer>();
+                lr.startWidth = highArcShot ? 0.55f : 0.016f;
+                lr.endWidth = highArcShot ? 1.65f : 0.052f;
                 lr.material = _trailMaterial;
                 Gradient grad = new Gradient();
                 grad.SetKeys(
@@ -1446,36 +1568,108 @@ namespace StackBAGG.Downrange.WebDemo
                     },
                     new[]
                     {
-                        new GradientAlphaKey(0.14f, 0f),
-                        new GradientAlphaKey(0.68f, 0.65f),
+                        new GradientAlphaKey(0.16f, 0f),
+                        new GradientAlphaKey(0.70f, 0.65f),
                         new GradientAlphaKey(0.98f, 1f)
                     });
                 lr.colorGradient = grad;
-                _trails[id] = lr;
-                _trailPoints[id] = new List<Vector3>(128) { from };
+                lr.positionCount = 2;
+                lr.SetPosition(0, from);
+                lr.SetPosition(1, to);
+
+                track = new TrailTrack
+                {
+                    Lr = lr,
+                    LastCommitted = from,
+                    CommittedCount = 1,
+                    IsHighArc = highArcShot
+                };
+                _trails[id] = track;
                 _trailOrder.Enqueue(id);
+                return;
             }
 
-            List<Vector3> pts = _trailPoints[id];
-            pts.Add(to);
-            lr.positionCount = pts.Count;
-            lr.SetPositions(pts.ToArray());
+            // O(1) decimated trail update: always slide tip vertex; commit a new vertex only when segment threshold reached
+            track.Lr.SetPosition(track.CommittedCount, to);
+            float minStep = track.IsHighArc ? 14f : Mathf.Max(0.45f, to.z * 0.015f);
+            if (track.CommittedCount < MaxTrailVertices - 1 && (to - track.LastCommitted).sqrMagnitude >= minStep * minStep)
+            {
+                track.CommittedCount++;
+                track.Lr.positionCount = track.CommittedCount + 1;
+                track.Lr.SetPosition(track.CommittedCount, to);
+                track.LastCommitted = to;
+                _trails[id] = track;
+            }
         }
 
         private void HandleTransonic(int id, Vector3 pos, ProjectileState state)
         {
-            if (_trails.TryGetValue(id, out LineRenderer lr) && lr != null)
+            if (_trails.TryGetValue(id, out TrailTrack track) && track.Lr != null)
             {
                 Color c = GetProjectileColor(id);
-                Gradient grad = lr.colorGradient;
+                Gradient grad = track.Lr.colorGradient;
                 GradientColorKey[] ckeys = grad.colorKeys;
                 if (ckeys != null && ckeys.Length > 0)
                 {
                     ckeys[ckeys.Length - 1].color = Color.Lerp(c, Color.white, 0.72f);
                     grad.colorKeys = ckeys;
-                    lr.colorGradient = grad;
+                    track.Lr.colorGradient = grad;
                 }
             }
+        }
+
+        private double ComputeAerodynamicWindDriftInches(int projectileId, in ProjectileState impactState, bool ignoreActualX)
+        {
+            if (!_activeFlights.TryGetValue(projectileId, out ActiveFlightInfo fl))
+            {
+                return 0.0;
+            }
+            if (!fl.HadWind && _crosswindMph <= 0.001f)
+            {
+                return 0.0;
+            }
+
+            double targetT = Math.Max(0.0, impactState.TimeS);
+            if (targetT <= 1e-6) return 0.0;
+
+            double stepDt = Time.fixedDeltaTime / Mathf.Max(1, _world != null ? _world.SubStepsPerFixedUpdate : 3);
+            if (stepDt <= 1e-5) stepDt = 0.0066667;
+
+            EnvironmentSpec curEnv = _world != null ? _world.CurrentEnvironment : EnvironmentSpec.SeaLevel;
+            EnvironmentSpec zeroWindEnv = curEnv;
+            zeroWindEnv.WindMps = BallisticVec3.Zero;
+
+            ProjectileState zeroSt = fl.InitialState;
+            double t = 0.0;
+            int guard = 0;
+            while (t < targetT - 1e-7 && zeroSt.Active && guard++ < 20000)
+            {
+                double dt = Math.Min(stepDt, targetT - t);
+                BallisticMath.StepRk4(ref zeroSt, in fl.Shot, in zeroWindEnv, dt);
+                t += dt;
+            }
+
+            double withWindX;
+            if (!ignoreActualX)
+            {
+                withWindX = impactState.Position.X;
+            }
+            else
+            {
+                ProjectileState windSt = fl.InitialState;
+                double tw = 0.0;
+                int gw = 0;
+                while (tw < targetT - 1e-7 && windSt.Active && gw++ < 20000)
+                {
+                    double dt = Math.Min(stepDt, targetT - tw);
+                    BallisticMath.StepRk4(ref windSt, in fl.Shot, in curEnv, dt);
+                    tw += dt;
+                }
+                withWindX = windSt.Position.X;
+            }
+
+            double driftIn = (withWindX - zeroSt.Position.X) / BallisticMath.MetersPerInch;
+            return Math.Abs(driftIn) < 1e-4 ? 0.0 : driftIn;
         }
 
         private void HandleImpact(ProjectileImpactEvent evt)
@@ -1512,9 +1706,11 @@ namespace StackBAGG.Downrange.WebDemo
                         ? RangeVfxManager.ImpactVfxType.WoodChips
                         : RangeVfxManager.ImpactVfxType.SteelSparks);
                 _vfx?.SpawnImpactBurst(evt.Point, evt.Normal, inDir, barrierVfx, pierced);
+                double barrierDriftIn = ComputeAerodynamicWindDriftInches(evt.ProjectileId, in evt.StateAtImpact, ignoreActualX: false);
                 if (!pierced)
                 {
                     _vfx?.RemoveBulletHead(evt.ProjectileId);
+                    _activeFlights.Remove(evt.ProjectileId);
                 }
 
                 if (pierced)
@@ -1527,6 +1723,8 @@ namespace StackBAGG.Downrange.WebDemo
                 }
 
                 _hasHit = true;
+                _timedOut = false;
+                _inFlight = _activeFlights.Count > 0;
                 _hitTargetBoard = false;
                 _hitBullseye = false;
                 _hitBarrier = true;
@@ -1541,7 +1739,7 @@ namespace StackBAGG.Downrange.WebDemo
                 _hitEnergyFtLb = pierced ? evt.Impact.RemainingEnergyJ * 0.737562 : energyFtLb;
                 _hitEnergyJ = pierced ? evt.Impact.RemainingEnergyJ : energyJ;
                 _hitOutcome = evt.Impact.Outcome.ToString();
-                _hitDriftIn = 0.0;
+                _hitDriftIn = barrierDriftIn;
                 _hitRadiusIn = 0.0;
                 _impactSeq++;
 
@@ -1558,10 +1756,7 @@ namespace StackBAGG.Downrange.WebDemo
                 return;
             }
 
-            // 2. Check Bullseye Target Board strike
-            TargetStation sel = _targets[_selectedTargetIndex];
-            double driftIn = (evt.Point.x - sel.Position.x) / BallisticMath.MetersPerInch;
-
+            // 2. Check Bullseye Target Board or Ground/Berm strike
             int hitTargetIdx = -1;
             if (evt.Collider != null)
             {
@@ -1581,8 +1776,10 @@ namespace StackBAGG.Downrange.WebDemo
             string ringLabel = "";
 
             bool cameThroughBarrier = _projectileBarrierPasses.TryGetValue(evt.ProjectileId, out BarrierPassInfo passInfo);
+            double driftIn = ComputeAerodynamicWindDriftInches(evt.ProjectileId, in evt.StateAtImpact, ignoreActualX: cameThroughBarrier);
 
             _vfx?.RemoveBulletHead(evt.ProjectileId);
+            _activeFlights.Remove(evt.ProjectileId);
 
             if (isTargetBoard)
             {
@@ -1602,7 +1799,6 @@ namespace StackBAGG.Downrange.WebDemo
                 {
                     _vfx?.SpawnImpactBurst(evt.Point, Vector3.back, inDir, RangeVfxManager.ImpactVfxType.SteelSparks, false);
                 }
-                driftIn = offsetXIn;
             }
             else
             {
@@ -1611,6 +1807,8 @@ namespace StackBAGG.Downrange.WebDemo
             }
 
             _hasHit = true;
+            _timedOut = false;
+            _inFlight = _activeFlights.Count > 0;
             _hitTargetBoard = isTargetBoard;
             _hitBullseye = isBullseye;
             _hitBarrier = false;
@@ -1719,12 +1917,12 @@ namespace StackBAGG.Downrange.WebDemo
         private void ClearRange()
         {
             _world.ClearAll();
-            foreach (LineRenderer lr in _trails.Values)
+            foreach (TrailTrack track in _trails.Values)
             {
-                if (lr != null) Destroy(lr.gameObject);
+                if (track.Lr != null) Destroy(track.Lr.gameObject);
             }
             _trails.Clear();
-            _trailPoints.Clear();
+            _activeFlights.Clear();
             _trailOrder.Clear();
             _projectileDiametersM.Clear();
             _projectileLoads.Clear();
@@ -1752,6 +1950,8 @@ namespace StackBAGG.Downrange.WebDemo
             PositionAndResetBarrier();
 
             _hasTrackedProjectile = false;
+            _inFlight = false;
+            _timedOut = false;
             _hasHit = false;
             _hitTargetBoard = false;
             _hitBullseye = false;
@@ -1810,12 +2010,14 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void EmitTelemetry()
         {
+            if (_presets.Count == 0 || _emitter == null || _targets == null || _targets.Length == 0) return;
             LoadPreset cur = _presets[_selectedLoad];
             EffectiveShot eff = _emitter.ResolveCurrentShot();
             TargetStation selTarget = _targets[_selectedTargetIndex];
 
             TelemetryPayload payload = new TelemetryPayload
             {
+                ready = _isReady,
                 loadIndex = _selectedLoad,
                 loadLabel = cur.Label,
                 firearmLabel = cur.FirearmLabel,
@@ -1851,6 +2053,11 @@ namespace StackBAGG.Downrange.WebDemo
                 scopeHeightPct = _scopeHeightPct,
                 shotSummary = _shotSummary,
                 impactSummary = _impactSummary,
+                inFlight = _inFlight,
+                timedOut = _timedOut,
+                flightDistYd = _flightDistYd,
+                flightAltFt = _flightAltFt,
+                flightTofS = _flightTofS,
                 hasHit = _hasHit,
                 hitTargetBoard = _hitTargetBoard,
                 hitBullseye = _hitBullseye,
@@ -1930,6 +2137,36 @@ namespace StackBAGG.Downrange.WebDemo
             _art?.UpdateWindsock(_crosswindMph, Time.unscaledTime);
             _vfx?.Tick(Time.deltaTime, _cam);
 
+            // Live airborne telemetry (~4 Hz) and explicit 60 s timeout notice if BallisticWorld retires a shot silently
+            if (_world != null && _world.ActiveCount == 0 && _activeFlights.Count > 0)
+            {
+                foreach (int remId in _activeFlights.Keys)
+                {
+                    _vfx?.RemoveBulletHead(remId);
+                }
+                _activeFlights.Clear();
+                _inFlight = false;
+                if (!_hasHit)
+                {
+                    _timedOut = true;
+                    _shotSummary = $"Shot timed out after {_world.MaxFlightTimeSeconds:F0} s ({_flightDistYd:F0} yd downrange).";
+                    EmitTelemetry();
+                }
+            }
+            else if (_activeFlights.TryGetValue(_trackedProjectileId, out ActiveFlightInfo trackedFl))
+            {
+                _inFlight = true;
+                _flightDistYd = trackedFl.LastPos.z / BallisticMath.MetersPerYard;
+                _flightAltFt = Math.Max(0.0, trackedFl.LastPos.y / BallisticMath.MetersPerFoot);
+                _flightTofS = trackedFl.SimTimeS;
+                _flightUiTimer += udt;
+                if (!_hasHit && _flightUiTimer >= 0.25f)
+                {
+                    _flightUiTimer = 0f;
+                    EmitTelemetry();
+                }
+            }
+
             UpdateCamera();
             if (_art != null && _art.SkyDomeTransform != null && _cam != null)
             {
@@ -1951,10 +2188,22 @@ namespace StackBAGG.Downrange.WebDemo
             switch (_cameraMode)
             {
                 case CameraMode.SideArc:
-                    float zFocus = _isHighArc ? 300f : Mathf.Max(60f, _targets[_selectedTargetIndex].Position.z * 0.55f);
-                    float distOut = _isHighArc ? 440f : Mathf.Max(68f, _targets[_selectedTargetIndex].Position.z * 0.68f);
-                    desiredPos = new Vector3(-distOut, _isHighArc ? 115f : 22f, zFocus);
-                    lookAt = new Vector3(0f, _isHighArc ? 55f : 4f, zFocus);
+                    if (_isHighArc && _hasTrackedProjectile)
+                    {
+                        float zTrack = Mathf.Max(260f, _trackedPosition.z);
+                        float dOut = Mathf.Clamp(440f + _trackedPosition.z * 0.28f, 440f, 1450f);
+                        float camY = Mathf.Clamp(115f + _trackedPosition.y * 0.35f, 115f, 480f);
+                        float lookY = Mathf.Clamp(45f + _trackedPosition.y * 0.55f, 20f, 620f);
+                        desiredPos = new Vector3(-dOut, camY, zTrack * 0.85f);
+                        lookAt = new Vector3(0f, lookY, zTrack);
+                    }
+                    else
+                    {
+                        float zFocus = _isHighArc ? 300f : Mathf.Max(60f, _targets[_selectedTargetIndex].Position.z * 0.55f);
+                        float distOut = _isHighArc ? 440f : Mathf.Max(68f, _targets[_selectedTargetIndex].Position.z * 0.68f);
+                        desiredPos = new Vector3(-distOut, _isHighArc ? 115f : 22f, zFocus);
+                        lookAt = new Vector3(0f, _isHighArc ? 55f : 4f, zFocus);
+                    }
                     break;
 
                 case CameraMode.TargetSpotter:

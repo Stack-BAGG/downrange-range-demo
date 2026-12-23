@@ -14,13 +14,20 @@ if [[ ! -x "$UNITY_BIN" ]]; then
   exit 1
 fi
 
-echo "==> Building WebGL bundle with Unity ($UNITY_BIN)..."
+BUILD_MODE="${BUILD_MODE:-prod}"
+if [[ "$BUILD_MODE" == "dev" ]]; then
+  EXEC_METHOD="RangeWebGLBuilder.BuildDevelopmentWebGL"
+else
+  EXEC_METHOD="RangeWebGLBuilder.BuildProductionWebGL"
+fi
+
+echo "==> Building WebGL bundle ($BUILD_MODE) with Unity ($UNITY_BIN)..."
 "$UNITY_BIN" \
   -batchmode \
   -quit \
   -buildTarget WebGL \
   -projectPath "$UNITY_PROJECT" \
-  -executeMethod RangeWebGLBuilder.BuildProductionWebGL \
+  -executeMethod "$EXEC_METHOD" \
   -logFile "$LOG_FILE"
 
 if [[ ! -d "$BUILD_OUT/Build" ]]; then
@@ -33,25 +40,36 @@ rm -rf "$PUBLIC_DIR"
 mkdir -p "$PUBLIC_DIR/Build"
 cp -R "$ROOT_DIR/web-overlay/." "$PUBLIC_DIR/"
 cp -R "$BUILD_OUT/Build/." "$PUBLIC_DIR/Build/"
+if [[ "$BUILD_MODE" == "dev" ]]; then
+  for base in downrange.framework.js downrange.data downrange.wasm; do
+    if [[ -f "$PUBLIC_DIR/Build/$base" && ! -f "$PUBLIC_DIR/Build/$base.unityweb" ]]; then
+      mv "$PUBLIC_DIR/Build/$base" "$PUBLIC_DIR/Build/$base.unityweb"
+    fi
+  done
+fi
 
 echo "==> Verifying build artifacts and Cloudflare 25 MiB per-file limit..."
-python3 - "$PUBLIC_DIR" <<'PY'
+python3 - "$PUBLIC_DIR" "$BUILD_MODE" <<'PY'
 import os, sys
 from pathlib import Path
 
 pub = Path(sys.argv[1])
+mode = sys.argv[2]
 required = [
     "index.html",
     "app.js",
     "styles.css",
     "404.html",
     "_headers",
+    "favicon.svg",
+    "favicon.ico",
+    "og-range.png",
     "Build/downrange.loader.js",
     "Build/downrange.framework.js.unityweb",
     "Build/downrange.data.unityweb",
     "Build/downrange.wasm.unityweb",
 ]
-max_bytes = 25 * 1024 * 1024
+max_bytes = (200 if mode == "dev" else 25) * 1024 * 1024
 total = 0
 for rel in required:
     p = pub / rel

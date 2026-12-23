@@ -13,6 +13,16 @@ public static class RangeWebGLBuilder
 {
     public static void BuildProductionWebGL()
     {
+        BuildWebGLInternal(development: false);
+    }
+
+    public static void BuildDevelopmentWebGL()
+    {
+        BuildWebGLInternal(development: true);
+    }
+
+    private static void BuildWebGLInternal(bool development)
+    {
         const string sceneDir = "Assets/Scenes";
         const string scenePath = "Assets/Scenes/Range.unity";
         const string matPath = "Assets/TrailKeepAlive.mat";
@@ -47,7 +57,7 @@ public static class RangeWebGLBuilder
         cam.clearFlags = CameraClearFlags.SolidColor;
         cam.backgroundColor = new Color(0.66f, 0.80f, 0.92f);
         cam.transform.position = new Vector3(0f, 2.05f, -3.4f);
-        cam.farClipPlane = 4500f;
+        cam.farClipPlane = 5500f;
 
         // Bake exponential-squared outdoor horizon fog & trilight ambient into the scene so
         // Unity WebGL shader stripping retains FOG_EXP2 variants for runtime lighting presets.
@@ -87,7 +97,7 @@ public static class RangeWebGLBuilder
         // on every static host without Content-Encoding proxy conflicts.
         PlayerSettings.companyName = "StackBAGG";
         PlayerSettings.productName = "DownRange3D";
-        PlayerSettings.bundleVersion = "0.7.0";
+        PlayerSettings.bundleVersion = "0.7.1";
         PlayerSettings.defaultWebScreenWidth = 1280;
         PlayerSettings.defaultWebScreenHeight = 720;
         PlayerSettings.runInBackground = true;
@@ -98,7 +108,12 @@ public static class RangeWebGLBuilder
 
         PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
         PlayerSettings.WebGL.decompressionFallback = true;
-        PlayerSettings.WebGL.exceptionSupport = WebGLExceptionSupport.ExplicitlyThrownExceptionsOnly;
+        PlayerSettings.WebGL.exceptionSupport = development
+            ? WebGLExceptionSupport.FullWithStacktrace
+            : WebGLExceptionSupport.ExplicitlyThrownExceptionsOnly;
+        PlayerSettings.WebGL.debugSymbolMode = development
+            ? WebGLDebugSymbolMode.Embedded
+            : WebGLDebugSymbolMode.Off;
         PlayerSettings.SetManagedStrippingLevel(NamedBuildTarget.WebGL, ManagedStrippingLevel.Minimal);
 
         string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "..", "BuildOut", "downrange"));
@@ -112,7 +127,7 @@ public static class RangeWebGLBuilder
             scenes = new[] { scenePath },
             locationPathName = outDir,
             target = BuildTarget.WebGL,
-            options = BuildOptions.None
+            options = development ? BuildOptions.Development : BuildOptions.None
         };
 
         BuildReport report = BuildPipeline.BuildPlayer(options);
