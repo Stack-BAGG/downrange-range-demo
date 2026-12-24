@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="55%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#1a2436"/>
+    </linearGradient>
+    <linearGradient id="arc" gradientUnits="userSpaceOnUse" x1="96" y1="0" x2="824" y2="0">
+      <stop offset="0%" stop-color="#dafa46" stop-opacity="0.22"/>
+      <stop offset="68%" stop-color="#dafa46" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="1"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect x="28" y="28" width="1144" height="574" rx="20" fill="none" stroke="#263348" stroke-width="2"/>
+
+  <!-- Subtle range yardage baseline -->
+  <g stroke="#1e293b" stroke-width="1.5">
+    <line x1="76" y1="488" x2="1124" y2="488"/>
+    <line x1="230" y1="476" x2="230" y2="500"/>
+    <line x1="450" y1="476" x2="450" y2="500"/>
+    <line x1="670" y1="476" x2="670" y2="500"/>
+  </g>
+
+  <!-- Trajectory curves routed cleanly below subtitle (>= 40 px vertical clearance) into lower-left edge of target card -->
+  <path d="M 96 484 Q 465 404 830 392" fill="none" stroke="url(#arc)" stroke-width="5" stroke-linecap="round"/>
+  <path d="M 96 484 Q 475 446 830 432" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-dasharray="10 8" opacity="0.78"/>
+
+  <!-- Right-side reactive bullseye scope card -->
+  <g transform="translate(972, 315)">
+    <rect x="-148" y="-148" width="296" height="296" rx="18" fill="#0f172a" stroke="#d4af37" stroke-width="3"/>
+    <circle cx="0" cy="0" r="116" fill="#f4f0e6" stroke="#222938" stroke-width="5"/>
+    <circle cx="0" cy="0" r="84" fill="none" stroke="#2a303c" stroke-width="2"/>
+    <circle cx="0" cy="0" r="53" fill="#181e2a"/>
+    <circle cx="0" cy="0" r="32" fill="#181e2a" stroke="#f6f4ee" stroke-width="2"/>
+    <circle cx="0" cy="0" r="17" fill="#ec441a" stroke="#f6f4ee" stroke-width="2"/>
+    <line x1="-124" y1="0" x2="-24" y2="0" stroke="#f3ce5a" stroke-opacity="0.55" stroke-width="1.5"/>
+    <line x1="24" y1="0" x2="124" y2="0" stroke="#f3ce5a" stroke-opacity="0.55" stroke-width="1.5"/>
+    <line x1="0" y1="-124" x2="0" y2="-24" stroke="#f3ce5a" stroke-opacity="0.55" stroke-width="1.5"/>
+    <line x1="0" y1="24" x2="0" y2="124" stroke="#f3ce5a" stroke-opacity="0.55" stroke-width="1.5"/>
+    <circle cx="-8" cy="-6" r="7" fill="#0a0c10" stroke="#dafa46" stroke-width="3.5"/>
+    <circle cx="11" cy="-12" r="7" fill="#0a0c10" stroke="#dafa46" stroke-width="3.5"/>
+    <circle cx="4" cy="9" r="7" fill="#0a0c10" stroke="#dafa46" stroke-width="3.5"/>
+    <circle cx="-18" cy="34" r="7.5" fill="#0a0c10" stroke="#38bdf8" stroke-width="3.5"/>
+    <circle cx="14" cy="42" r="7.5" fill="#0a0c10" stroke="#38bdf8" stroke-width="3.5"/>
+  </g>
+
+  <!-- Brand badge & typography -->
+  <g transform="translate(76, 86)">
+    <rect x="0" y="0" width="52" height="52" rx="11" fill="#1F2224" stroke="#D1AA52" stroke-width="3.5"/>
+    <path fill="#D1AA52" transform="scale(0.8125)" d="M20 14h15c8 0 12 4 12 10 0 4-2 7-6 8 5 1 8 5 8 10 0 7-5 11-13 11H20v-6h4V20h-4zm11 6v10h4c3 0 5-2 5-5s-2-5-5-5zm0 16v11h5c4 0 6-2 6-5.5S40 36 36 36z"/>
+    <text x="70" y="34" fill="#d4af37" font-family="Helvetica, Arial, sans-serif" font-size="23" font-weight="800" letter-spacing="2.8">STACKBAGG · RANGE.STACKBAGG.COM</text>
+  </g>
+
+  <text x="76" y="220" fill="#f1f5f9" font-family="Helvetica, Arial, sans-serif" font-size="60" font-weight="800">Down Range 3D</text>
+  <text x="76" y="284" fill="#f3ce5a" font-family="Helvetica, Arial, sans-serif" font-size="38" font-weight="700">Interactive Ballistics Sandbox</text>
+  <text x="76" y="342" fill="#94a3b8" font-family="Helvetica, Arial, sans-serif" font-size="22" font-weight="500">13 Nominal Loads · 3D RK4 Flight &amp; Wind Drift · Color-Coded Groups</text>
+
+  <g transform="translate(76, 524)">
+    <rect x="0" y="0" width="606" height="44" rx="10" fill="#1a2436" stroke="#263348" stroke-width="1.5"/>
+    <text x="20" y="28" fill="#cbd5e1" font-family="Helvetica, Arial, sans-serif" font-size="18" font-weight="600">Education &amp; Firearm Safety · 100% Client-Side MIT Open Source</text>
+  </g>
+</svg>
