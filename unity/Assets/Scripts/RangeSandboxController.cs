@@ -59,11 +59,14 @@ namespace StackBAGG.Downrange.WebDemo
             public float SizeM;
             public Vector3 Position;
             public GameObject BackerObject;
+            public Transform VisualPivot;
             public Renderer FrameRenderer;
             public Color FrameBaseColor;
             public Texture2D FaceTexture;
+            public Color32[] HolePixels;
             public Color32[] FacePixels;
             public float FlashTimer;
+            public float ShudderTimer;
             public int HitCount;
         }
 
@@ -98,6 +101,7 @@ namespace StackBAGG.Downrange.WebDemo
             public bool IsHighArc;
             public Vector3 LastPos;
             public double SimTimeS;
+            public float NextVaporZ;
         }
 
         [Serializable]
@@ -143,6 +147,7 @@ namespace StackBAGG.Downrange.WebDemo
             public bool muzzleBrake;
             public bool slowMo;
             public bool goldenHour;
+            public bool groupRings;
             public int cameraMode;
             public bool scopeEnabled;
             public bool scopeVisible;
@@ -213,6 +218,7 @@ namespace StackBAGG.Downrange.WebDemo
         private Camera _scopeCam;
         private Light _sunLight;
         private RangeProceduralArt _art;
+        private RangeFirearmRig _firearmRig;
         private RangeVfxManager _vfx;
         private Material _trailMaterial;
         private Shader _unlitSpriteShader;
@@ -220,7 +226,7 @@ namespace StackBAGG.Downrange.WebDemo
         private Texture2D _flashTexture;
         private bool _isReady;
 
-        private Vector3 _camBasePos = new Vector3(0f, 2.05f, -3.4f);
+        private Vector3 _camBasePos = new Vector3(0.28f, 1.84f, -1.90f);
         private Quaternion _camBaseRot = Quaternion.identity;
         private float _recoilPitch;
         private float _recoilKickZ;
@@ -256,6 +262,7 @@ namespace StackBAGG.Downrange.WebDemo
         private bool _muzzleBrake;
         private bool _slowMo;
         private bool _goldenHour;
+        private bool _groupRings = true;
         private float _pitchDeg;
         private float _yawDeg;
 
@@ -350,6 +357,7 @@ namespace StackBAGG.Downrange.WebDemo
             if (_brakeModProfile != null) Destroy(_brakeModProfile);
             ClearImpactFlashes();
             _vfx?.Dispose();
+            _firearmRig?.Dispose();
             _art?.Dispose();
         }
 
@@ -476,6 +484,20 @@ namespace StackBAGG.Downrange.WebDemo
             if (!_isReady) return;
             _goldenHour = ParseBool(flagStr);
             _art?.ApplyLightingPreset(_sunLight, _cam, _goldenHour);
+            EmitTelemetry();
+        }
+
+        public void JsSetGroupRings(string flagStr)
+        {
+            if (!_isReady) return;
+            _groupRings = ParseBool(flagStr);
+            if (_targets != null)
+            {
+                for (int i = 0; i < _targets.Length; i++)
+                {
+                    RefreshTargetFaceWithGroupOverlays(i);
+                }
+            }
             EmitTelemetry();
         }
 
@@ -824,11 +846,159 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void ResetTargetTexture(ref TargetStation station)
         {
-            if (station.FaceTexture == null || station.FacePixels == null) return;
+            if (station.FaceTexture == null || station.FacePixels == null || station.HolePixels == null) return;
+            Array.Copy(_cleanBullseyeTemplate, station.HolePixels, _cleanBullseyeTemplate.Length);
             Array.Copy(_cleanBullseyeTemplate, station.FacePixels, _cleanBullseyeTemplate.Length);
             station.FaceTexture.SetPixels32(station.FacePixels);
             station.FaceTexture.Apply(false);
             station.HitCount = 0;
+        }
+
+        private void RefreshTargetFaceWithGroupOverlays(int targetIdx)
+        {
+            if (_targets == null || targetIdx < 0 || targetIdx >= _targets.Length) return;
+            TargetStation station = _targets[targetIdx];
+            if (station.FaceTexture == null || station.FacePixels == null || station.HolePixels == null) return;
+
+            Array.Copy(station.HolePixels, station.FacePixels, station.HolePixels.Length);
+
+            if (_groupRings && _firedLoadOrder.Count > 0)
+            {
+                float pxPerInch = (float)(BallisticMath.MetersPerInch / station.SizeM) * TargetTexSize;
+                float halfPx = (TargetTexSize - 1) * 0.5f;
+
+                for (int i = 0; i < _firedLoadOrder.Count; i++)
+                {
+                    int loadIdx = _firedLoadOrder[i];
+                    long key = GroupKey(targetIdx, loadIdx);
+                    if (!_targetGroups.TryGetValue(key, out List<Vector2> hits) || hits.Count < 2)
+                    {
+                        continue;
+                    }
+
+                    // Compute Mean Point of Impact (centroid) & Extreme Spread bounding circle
+                    float sumX = 0f, sumY = 0f;
+                    for (int h = 0; h < hits.Count; h++)
+                    {
+                        sumX += hits[h].x;
+                        sumY += hits[h].y;
+                    }
+                    float meanXIn = sumX / hits.Count;
+                    float meanYIn = sumY / hits.Count;
+
+                    int bestA = 0, bestB = 1;
+                    float maxDistSq = -1f;
+                    for (int a = 0; a < hits.Count; a++)
+                    {
+                        for (int b = a + 1; b < hits.Count; b++)
+                        {
+                            float d2 = (hits[a] - hits[b]).sqrMagnitude;
+                            if (d2 > maxDistSq)
+                            {
+                                maxDistSq = d2;
+                                bestA = a;
+                                bestB = b;
+                            }
+                        }
+                    }
+
+                    Vector2 circleCenterIn = 0.5f * (hits[bestA] + hits[bestB]);
+                    float circleRadiusIn = 0.5f * Mathf.Sqrt(Mathf.Max(0f, maxDistSq));
+                    // Expand slightly if any third point falls outside the diameter pair
+                    for (int h = 0; h < hits.Count; h++)
+                    {
+                        float dist = (hits[h] - circleCenterIn).magnitude;
+                        if (dist > circleRadiusIn) circleRadiusIn = dist;
+                    }
+
+                    int slot = _loadColorSlots.TryGetValue(loadIdx, out int s) ? s : 0;
+                    Color32 col = StringHaloColors[slot];
+
+                    float cxPx = halfPx + circleCenterIn.x * pxPerInch;
+                    float cyPx = halfPx + circleCenterIn.y * pxPerInch;
+                    float rPx = Mathf.Max(10f, circleRadiusIn * pxPerInch + 6f);
+                    DrawDashedOverlayRing(station.FacePixels, TargetTexSize, cxPx, cyPx, rPx, col);
+
+                    float mpiX = halfPx + meanXIn * pxPerInch;
+                    float mpiY = halfPx + meanYIn * pxPerInch;
+                    DrawMpiCrosshair(station.FacePixels, TargetTexSize, Mathf.RoundToInt(mpiX), Mathf.RoundToInt(mpiY), col);
+                }
+            }
+
+            station.FaceTexture.SetPixels32(station.FacePixels);
+            station.FaceTexture.Apply(false);
+        }
+
+        private static void BlendPixel(Color32[] pixels, int texSize, int x, int y, Color32 src, float alpha)
+        {
+            if (x < 6 || x >= texSize - 6 || y < 6 || y >= texSize - 6) return;
+            int idx = y * texSize + x;
+            Color32 dst = pixels[idx];
+            float inv = 1f - alpha;
+            pixels[idx] = new Color32(
+                (byte)Mathf.Clamp(Mathf.RoundToInt(dst.r * inv + src.r * alpha), 0, 255),
+                (byte)Mathf.Clamp(Mathf.RoundToInt(dst.g * inv + src.g * alpha), 0, 255),
+                (byte)Mathf.Clamp(Mathf.RoundToInt(dst.b * inv + src.b * alpha), 0, 255),
+                255);
+        }
+
+        private static void DrawDashedOverlayRing(Color32[] pixels, int texSize, float cx, float cy, float radiusPx, Color32 col)
+        {
+            int minX = Mathf.Max(6, Mathf.FloorToInt(cx - radiusPx - 4f));
+            int maxX = Mathf.Min(texSize - 7, Mathf.CeilToInt(cx + radiusPx + 4f));
+            int minY = Mathf.Max(6, Mathf.FloorToInt(cy - radiusPx - 4f));
+            int maxY = Mathf.Min(texSize - 7, Mathf.CeilToInt(cy + radiusPx + 4f));
+            Color32 dark = new Color32(12, 16, 24, 255);
+            int dashCount = Mathf.Clamp(Mathf.RoundToInt(radiusPx * 0.28f), 10, 32);
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                float dy = y - cy;
+                for (int x = minX; x <= maxX; x++)
+                {
+                    float dx = x - cx;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float diff = Mathf.Abs(dist - radiusPx);
+                    if (diff > 3.2f) continue;
+
+                    float ang = Mathf.Atan2(dy, dx) + Mathf.PI;
+                    float dashPhase = (ang / (Mathf.PI * 2f)) * dashCount;
+                    bool onDash = (dashPhase - Mathf.Floor(dashPhase)) < 0.62f;
+                    if (!onDash) continue;
+
+                    if (diff <= 1.6f)
+                    {
+                        BlendPixel(pixels, texSize, x, y, col, 0.88f);
+                    }
+                    else
+                    {
+                        BlendPixel(pixels, texSize, x, y, dark, 0.55f);
+                    }
+                }
+            }
+        }
+
+        private static void DrawMpiCrosshair(Color32[] pixels, int texSize, int cx, int cy, Color32 col)
+        {
+            Color32 dark = new Color32(10, 14, 22, 255);
+            const int arm = 12;
+            // Subtle dark outline so MPI "+" reads sharply on both cream paper and black scoring rings
+            for (int d = -arm - 1; d <= arm + 1; d++)
+            {
+                for (int w = -2; w <= 2; w++)
+                {
+                    BlendPixel(pixels, texSize, cx + d, cy + w, dark, 0.68f);
+                    BlendPixel(pixels, texSize, cx + w, cy + d, dark, 0.68f);
+                }
+            }
+            for (int d = -arm; d <= arm; d++)
+            {
+                for (int w = -1; w <= 1; w++)
+                {
+                    BlendPixel(pixels, texSize, cx + d, cy + w, col, 0.96f);
+                    BlendPixel(pixels, texSize, cx + w, cy + d, col, 0.96f);
+                }
+            }
         }
 
         private static void StampHolePixels(
@@ -839,7 +1009,8 @@ namespace StackBAGG.Downrange.WebDemo
             float v,
             float holeRadiusPx,
             Color32 reactiveHalo,
-            int seedCounter)
+            int seedCounter,
+            bool upload = true)
         {
             if (tex == null || pixels == null) return;
             int cx = Mathf.RoundToInt(Mathf.Clamp01(u) * (texSize - 1));
@@ -889,8 +1060,11 @@ namespace StackBAGG.Downrange.WebDemo
                 }
             }
 
-            tex.SetPixels32(pixels);
-            tex.Apply(false);
+            if (upload)
+            {
+                tex.SetPixels32(pixels);
+                tex.Apply(false);
+            }
         }
 
         private static string StampTargetBulletHole(
@@ -925,7 +1099,7 @@ namespace StackBAGG.Downrange.WebDemo
             float physicalRadiusPx = (float)((bulletDiameterM * 0.5 / station.SizeM) * TargetTexSize);
             float holeR = Mathf.Clamp(physicalRadiusPx * 1.35f, 6.5f, 22f);
 
-            StampHolePixels(station.FaceTexture, station.FacePixels, TargetTexSize, u, v, holeR, haloColor, station.HitCount);
+            StampHolePixels(station.FaceTexture, station.HolePixels, TargetTexSize, u, v, holeR, haloColor, station.HitCount, upload: false);
             station.HitCount++;
             return ringLabel;
         }
@@ -974,8 +1148,9 @@ namespace StackBAGG.Downrange.WebDemo
 
             Material turfMat = _art.CreateTurfMaterial(new Vector2(1000f, 2000f));
             Material gravelMat = _art.CreateGravelMaterial(new Vector2(3.5f, 130f));
-            Material sideBermMat = _art.CreateDirtMaterial(new Vector2(45f, 2f));
-            Material backstopMat = _art.CreateDirtMaterial(new Vector2(14f, 5f));
+            Material sideBermMat = _art.CreateDirtMaterial(new Vector2(1f, 1f));
+            Material backstopMat = _art.CreateDirtMaterial(new Vector2(1f, 1f));
+            Material grassCrestMat = _art.CreateTurfMaterial(new Vector2(12f, 2f));
             Material postWoodMat = _art.CreateWoodMaterial(new Vector2(1f, 3f), new Color(0.68f, 0.56f, 0.42f));
 
             // 10 km wide x 20 km long ground collider ensures max-range 33-deg arcs at +/-12 deg yaw + 25 mph wind always hit ground
@@ -987,23 +1162,18 @@ namespace StackBAGG.Downrange.WebDemo
             lane.GetComponent<Renderer>().sharedMaterial = gravelMat;
             lane.isStatic = true;
 
-            GameObject leftBerm = CreateRangeBox("SideBermLeft", new Vector3(-22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), Color.white, withCollider: true);
-            leftBerm.GetComponent<Renderer>().sharedMaterial = sideBermMat;
-            AttachCustomSurface(leftBerm, earthBackstop);
-            GameObject rightBerm = CreateRangeBox("SideBermRight", new Vector3(22f, 6.0f, 260f), new Vector3(12f, 12f, 540f), Color.white, withCollider: true);
-            rightBerm.GetComponent<Renderer>().sharedMaterial = sideBermMat;
-            AttachCustomSurface(rightBerm, earthBackstop);
-
-            GameObject berm = CreateRangeBox("BackstopBerm", new Vector3(0f, 20f, 515f), new Vector3(110f, 40f, 24f), Color.white);
-            berm.GetComponent<Renderer>().sharedMaterial = backstopMat;
-            AttachCustomSurface(berm, earthBackstop);
-
-            // Procedural outdoor sky dome, covered timber shooting bay, yardage signs, windsock, mountains & pine tree line
-            _art.BuildSkyAndScenery();
-            if (_art.SkyDomeTransform != null)
+            // Sloped trapezoidal earthen side & backstop berms + grassy crests + overhead timber safety baffles
+            GameObject[] bermColliders = _art.BuildSlopedBermsAndBaffles(sideBermMat, backstopMat, grassCrestMat, postWoodMat);
+            for (int i = 0; i < bermColliders.Length; i++)
             {
-                _art.SkyDomeTransform.gameObject.layer = TrailLayer;
+                AttachCustomSurface(bermColliders[i], earthBackstop);
             }
+
+            // Procedural equirectangular sky dome + clouds, covered timber shooting bay, yardage signs, 3 wind flags, layered ridges & 3-tier pines
+            _art.BuildSkyAndScenery(TrailLayer);
+
+            // Stylized 5-platform benchrest firearm rig anchored to exact muzzle boreline (0, 1.524, 0)
+            _firearmRig = new RangeFirearmRig(_art, new Vector3(0f, 1.524f, 0f));
 
             int[] stripYards = { 25, 50, 100, 200, 300, 500 };
             for (int i = 0; i < stripYards.Length; i++)
@@ -1026,21 +1196,36 @@ namespace StackBAGG.Downrange.WebDemo
                 float sz = targetSizes[i];
                 Vector3 pos = new Vector3(x, 1.524f, z);
 
-                GameObject backer = CreateRangeBox($"Target_{targetYards[i]}yd", pos, new Vector3(sz + 0.06f, sz + 0.06f, 0.10f), frameColor, withCollider: true);
+                // Static physics collider backer keeps multi-shot ballistics coordinates rock-solid,
+                // while a child visual pivot provides tactile damped recoil shudder on bullet impact
+                GameObject backer = new GameObject($"Target_{targetYards[i]}yd");
+                backer.transform.position = pos;
+                BoxCollider backerCol = backer.AddComponent<BoxCollider>();
+                backerCol.size = new Vector3(sz + 0.06f, sz + 0.06f, 0.10f);
                 AttachCustomSurface(backer, targetBackerStop);
+
+                GameObject visualPivot = new GameObject($"TargetVisualPivot_{targetYards[i]}yd");
+                visualPivot.transform.SetParent(backer.transform, false);
+                visualPivot.transform.localPosition = new Vector3(0f, -sz * 0.5f, 0f);
+
+                GameObject frameVisual = CreateRangeBox($"TargetFrame_{targetYards[i]}yd", Vector3.zero, new Vector3(sz + 0.06f, sz + 0.06f, 0.10f), frameColor, withCollider: false);
+                frameVisual.transform.SetParent(visualPivot.transform, false);
+                frameVisual.transform.localPosition = new Vector3(0f, sz * 0.5f, 0f);
 
                 Texture2D tex = new Texture2D(TargetTexSize, TargetTexSize, TextureFormat.RGBA32, false);
                 tex.wrapMode = TextureWrapMode.Clamp;
                 tex.filterMode = FilterMode.Bilinear;
                 tex.anisoLevel = 4;
+                Color32[] holePix = new Color32[TargetTexSize * TargetTexSize];
                 Color32[] pix = new Color32[TargetTexSize * TargetTexSize];
 
                 GameObject face = GameObject.CreatePrimitive(PrimitiveType.Quad);
                 face.name = $"BullseyeFace_{targetYards[i]}yd";
                 Collider faceCol = face.GetComponent<Collider>();
                 if (faceCol != null) Destroy(faceCol);
-                face.transform.position = new Vector3(pos.x, pos.y, pos.z - 0.056f);
-                face.transform.rotation = Quaternion.identity;
+                face.transform.SetParent(visualPivot.transform, false);
+                face.transform.localPosition = new Vector3(0f, sz * 0.5f, -0.056f);
+                face.transform.localRotation = Quaternion.identity;
                 face.transform.localScale = new Vector3(sz, sz, 1f);
                 Renderer faceRenderer = face.GetComponent<Renderer>();
                 Material faceMat = new Material(_unlitSpriteShader);
@@ -1059,11 +1244,14 @@ namespace StackBAGG.Downrange.WebDemo
                     SizeM = sz,
                     Position = pos,
                     BackerObject = backer,
-                    FrameRenderer = backer.GetComponent<Renderer>(),
+                    VisualPivot = visualPivot.transform,
+                    FrameRenderer = frameVisual.GetComponent<Renderer>(),
                     FrameBaseColor = frameColor,
                     FaceTexture = tex,
+                    HolePixels = holePix,
                     FacePixels = pix,
                     FlashTimer = 0f,
+                    ShudderTimer = 0f,
                     HitCount = 0
                 };
                 ResetTargetTexture(ref _targets[i]);
@@ -1347,8 +1535,42 @@ namespace StackBAGG.Downrange.WebDemo
             };
 
             _emitter.transform.rotation = Quaternion.Euler(-_pitchDeg, _yawDeg, 0f);
+            if (_firearmRig != null)
+            {
+                FirearmVisualStyle style = GetVisualStyleForLoad(_selectedLoad, out bool tacticalBolt);
+                _firearmRig.Configure(style, tacticalBolt, _suppressor, _muzzleBrake);
+                _firearmRig.SetAim(_pitchDeg, _yawDeg);
+            }
             Time.timeScale = _slowMo ? 0.15f : 1.0f;
-            _art?.UpdateWindsock(_crosswindMph, Time.unscaledTime);
+            EffectiveShot curEff = _emitter.ResolveCurrentShot();
+            _art?.UpdateChronoReadout(Mathf.RoundToInt((float)(curEff.MuzzleVelocityMps / BallisticMath.MetersPerFoot)));
+            _art?.UpdateAtmosphere(_crosswindMph, Time.unscaledTime, _cam);
+        }
+
+        private static FirearmVisualStyle GetVisualStyleForLoad(int loadIdx, out bool tacticalBolt)
+        {
+            tacticalBolt = false;
+            switch (loadIdx)
+            {
+                case 0:
+                case 1:
+                case 2:
+                    return FirearmVisualStyle.Pistol;
+                case 3:
+                case 4:
+                    return FirearmVisualStyle.Revolver;
+                case 5:
+                case 7:
+                    return FirearmVisualStyle.BoltRifle;
+                case 8:
+                    tacticalBolt = true; // 6.5 Creedmoor Precision Bolt
+                    return FirearmVisualStyle.BoltRifle;
+                case 6:
+                case 9:
+                    return FirearmVisualStyle.Carbine;
+                default: // 10, 11, 12 = 12 ga Shotguns
+                    return FirearmVisualStyle.Shotgun;
+            }
         }
 
         private void ZeroToTarget(int targetIdx)
@@ -1466,7 +1688,8 @@ namespace StackBAGG.Downrange.WebDemo
                             HadWind = _crosswindMph > 0.001f,
                             IsHighArc = _isHighArc,
                             LastPos = muzzlePos,
-                            SimTimeS = 0.0
+                            SimTimeS = 0.0,
+                            NextVaporZ = 14f
                         };
                         lastId = id;
                     }
@@ -1485,9 +1708,18 @@ namespace StackBAGG.Downrange.WebDemo
                 _flightUiTimer = 0f;
             }
 
-            // Muzzle flash + downwind propellant smoke + physically scaled recoil camera kick
+            // Muzzle flash + dynamic muzzle light + brass ejection + physically scaled firearm & camera recoil kick
             float recoilNs = Mathf.Max(0.4f, (float)fullShot.Recoil.ImpulseNs);
-            _vfx?.SpawnMuzzleBlast(muzzlePos, aimDir, _suppressor, _muzzleBrake, recoilNs, (float)(_crosswindMph * 0.44704));
+            Vector3 visualMuzzle = _firearmRig != null ? _firearmRig.GetVisualMuzzleWorldPos() : muzzlePos;
+            _vfx?.SpawnMuzzleBlast(visualMuzzle, aimDir, _suppressor, _muzzleBrake, recoilNs, (float)(_crosswindMph * 0.44704));
+            if (_firearmRig != null)
+            {
+                _firearmRig.ApplyRecoil(recoilNs);
+                if (_firearmRig.EjectsShells)
+                {
+                    _vfx?.SpawnEjectedCasing(_firearmRig.GetEjectionPortWorldPos(), _firearmRig.GetRightDir(), _firearmRig.IsShotgun);
+                }
+            }
             float recoilSqrt = Mathf.Sqrt(recoilNs);
             _recoilPitch = Mathf.Min(4.2f, _recoilPitch + Mathf.Clamp(recoilSqrt * 0.78f, 0.35f, 3.4f));
             _recoilKickZ = Mathf.Min(0.24f, _recoilKickZ + Mathf.Clamp(recoilSqrt * 0.042f, 0.02f, 0.18f));
@@ -1529,6 +1761,18 @@ namespace StackBAGG.Downrange.WebDemo
                 fl.SimTimeS += subDt;
                 if (_crosswindMph > 0.001f) fl.HadWind = true;
                 highArcShot = fl.IsHighArc;
+
+                // Subtle supersonic Mach vapor rings in Slow-Mo or Follow Shot view
+                if (!highArcShot && (_slowMo || _cameraMode == CameraMode.FollowShot) && to.z >= fl.NextVaporZ)
+                {
+                    Vector3 seg = to - from;
+                    float segSpeed = subDt > 1e-6 ? seg.magnitude / (float)subDt : 0f;
+                    if (segSpeed > 343f)
+                    {
+                        _vfx?.SpawnVaporRing(to, seg);
+                    }
+                    fl.NextVaporZ = to.z + 14f;
+                }
                 _activeFlights[id] = fl;
             }
 
@@ -1558,8 +1802,8 @@ namespace StackBAGG.Downrange.WebDemo
                 GameObject go = new GameObject($"Trail_{id}");
                 go.layer = TrailLayer;
                 LineRenderer lr = go.AddComponent<LineRenderer>();
-                lr.startWidth = highArcShot ? 0.55f : 0.016f;
-                lr.endWidth = highArcShot ? 1.65f : 0.052f;
+                lr.startWidth = highArcShot ? 0.55f : 0.014f;
+                lr.endWidth = highArcShot ? 1.65f : 0.028f;
                 lr.material = _trailMaterial;
                 Gradient grad = new Gradient();
                 grad.SetKeys(
@@ -1810,7 +2054,9 @@ namespace StackBAGG.Downrange.WebDemo
                     out float offsetXIn,
                     out float offsetYIn);
                 RecordTargetGroupHit(hitTargetIdx, projLoadIdx, offsetXIn, offsetYIn);
+                RefreshTargetFaceWithGroupOverlays(hitTargetIdx);
                 _targets[hitTargetIdx].FlashTimer = 0.4f;
+                _targets[hitTargetIdx].ShudderTimer = 0.32f;
                 SpawnTargetHitFlash(_targets[hitTargetIdx], evt.Point, isBullseye, flashTint);
                 if (isBullseye)
                 {
@@ -2061,6 +2307,7 @@ namespace StackBAGG.Downrange.WebDemo
                 muzzleBrake = _muzzleBrake,
                 slowMo = _slowMo,
                 goldenHour = _goldenHour,
+                groupRings = _groupRings,
                 cameraMode = (int)_cameraMode,
                 scopeEnabled = _scopeEnabled,
                 scopeVisible = IsScopeActuallyVisible(),
@@ -2114,6 +2361,13 @@ namespace StackBAGG.Downrange.WebDemo
                             _targets[i].FrameRenderer.material.color = Color.Lerp(_targets[i].FrameBaseColor, new Color(0.98f, 0.85f, 0.30f), t);
                         }
                     }
+                    if (_targets[i].ShudderTimer > 0f && _targets[i].VisualPivot != null)
+                    {
+                        _targets[i].ShudderTimer = Mathf.Max(0f, _targets[i].ShudderTimer - dt);
+                        float s = _targets[i].ShudderTimer / 0.32f;
+                        float pitchKick = Mathf.Sin((1f - s) * Mathf.PI * 3.5f) * s * 2.8f;
+                        _targets[i].VisualPivot.localRotation = Quaternion.Euler(pitchKick, 0f, 0f);
+                    }
                 }
             }
 
@@ -2151,8 +2405,9 @@ namespace StackBAGG.Downrange.WebDemo
             if (_recoilPitch < 0.002f) _recoilPitch = 0f;
             if (_recoilKickZ < 0.0005f) _recoilKickZ = 0f;
 
-            _art?.UpdateWindsock(_crosswindMph, Time.unscaledTime);
-            _vfx?.Tick(Time.deltaTime, _cam);
+            _firearmRig?.Tick(udt);
+            _art?.UpdateAtmosphere(_crosswindMph, Time.unscaledTime, _cam);
+            _vfx?.Tick(Time.deltaTime, udt, _cam);
 
             // Live airborne telemetry (~4 Hz) and explicit 60 s timeout notice if BallisticWorld retires a shot silently
             if (_world != null && _world.ActiveCount == 0 && _activeFlights.Count > 0)
@@ -2185,9 +2440,10 @@ namespace StackBAGG.Downrange.WebDemo
             }
 
             UpdateCamera();
-            if (_art != null && _art.SkyDomeTransform != null && _cam != null)
+            if (_art != null && _cam != null)
             {
-                _art.SkyDomeTransform.position = _cam.transform.position;
+                if (_art.SkyDomeTransform != null) _art.SkyDomeTransform.position = _cam.transform.position;
+                if (_art.CloudLayerTransform != null) _art.CloudLayerTransform.position = new Vector3(_cam.transform.position.x, 0f, _cam.transform.position.z);
             }
             UpdateScopeCamera(forceEmit: true);
         }
@@ -2216,10 +2472,10 @@ namespace StackBAGG.Downrange.WebDemo
                     }
                     else
                     {
-                        float zFocus = _isHighArc ? 300f : Mathf.Max(60f, _targets[_selectedTargetIndex].Position.z * 0.55f);
-                        float distOut = _isHighArc ? 440f : Mathf.Max(68f, _targets[_selectedTargetIndex].Position.z * 0.68f);
-                        desiredPos = new Vector3(-distOut, _isHighArc ? 115f : 22f, zFocus);
-                        lookAt = new Vector3(0f, _isHighArc ? 55f : 4f, zFocus);
+                        float zFocus = _isHighArc ? 300f : Mathf.Max(55f, _targets[_selectedTargetIndex].Position.z * 0.52f);
+                        float distOut = _isHighArc ? 440f : Mathf.Max(56f, _targets[_selectedTargetIndex].Position.z * 0.62f);
+                        desiredPos = new Vector3(-distOut, _isHighArc ? 115f : 34f, zFocus - (_isHighArc ? 0f : 16f));
+                        lookAt = new Vector3(0f, _isHighArc ? 55f : 3.5f, zFocus);
                     }
                     break;
 
@@ -2253,9 +2509,16 @@ namespace StackBAGG.Downrange.WebDemo
                     }
                     break;
 
-                default: // Bench
-                    desiredPos = new Vector3(0f, 2.05f, -3.4f);
-                    lookAt = _targets[_selectedTargetIndex].Position;
+                default: // Bench — three-quarter benchrest perspective showcasing firearm, bench props & clear firing lane
+                    desiredPos = new Vector3(0.28f, 1.84f, -1.90f);
+                    if (_isHighArc)
+                    {
+                        lookAt = new Vector3(0f, 12f, 22f);
+                    }
+                    else
+                    {
+                        lookAt = _targets[_selectedTargetIndex].Position;
+                    }
                     break;
             }
 

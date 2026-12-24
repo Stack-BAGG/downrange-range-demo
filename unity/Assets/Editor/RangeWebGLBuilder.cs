@@ -26,6 +26,8 @@ public static class RangeWebGLBuilder
         const string sceneDir = "Assets/Scenes";
         const string scenePath = "Assets/Scenes/Range.unity";
         const string matPath = "Assets/TrailKeepAlive.mat";
+        const string normalMatPath = "Assets/StandardNormalKeepAlive.mat";
+        const string normalTexPath = "Assets/FlatNormalKeepAlive.png";
 
         Directory.CreateDirectory(sceneDir);
 
@@ -36,6 +38,40 @@ public static class RangeWebGLBuilder
         {
             trailMat = new Material(trailShader != null ? trailShader : Shader.Find("Unlit/Color"));
             AssetDatabase.CreateAsset(trailMat, matPath);
+            AssetDatabase.SaveAssets();
+        }
+
+        // Retain Standard + _NORMALMAP shader variant so runtime procedural normal maps render in WebGL.
+        if (!File.Exists(Path.Combine(Application.dataPath, "FlatNormalKeepAlive.png")))
+        {
+            Texture2D flatNorm = new Texture2D(4, 4, TextureFormat.RGBA32, false);
+            Color32[] nPx = new Color32[16];
+            for (int i = 0; i < nPx.Length; i++) nPx[i] = new Color32(128, 128, 255, 255);
+            flatNorm.SetPixels32(nPx);
+            flatNorm.Apply();
+            File.WriteAllBytes(Path.Combine(Application.dataPath, "FlatNormalKeepAlive.png"), flatNorm.EncodeToPNG());
+            UnityEngine.Object.DestroyImmediate(flatNorm);
+            AssetDatabase.ImportAsset(normalTexPath, ImportAssetOptions.ForceSynchronousImport);
+            TextureImporter importer = AssetImporter.GetAtPath(normalTexPath) as TextureImporter;
+            if (importer != null)
+            {
+                importer.textureType = TextureImporterType.NormalMap;
+                importer.SaveAndReimport();
+            }
+        }
+        Texture2D keepNormTex = AssetDatabase.LoadAssetAtPath<Texture2D>(normalTexPath);
+        Material normalMat = AssetDatabase.LoadAssetAtPath<Material>(normalMatPath);
+        if (normalMat == null)
+        {
+            normalMat = new Material(Shader.Find("Standard"));
+            AssetDatabase.CreateAsset(normalMat, normalMatPath);
+        }
+        if (keepNormTex != null)
+        {
+            normalMat.SetTexture("_BumpMap", keepNormTex);
+            normalMat.SetFloat("_BumpScale", 1.0f);
+            normalMat.EnableKeyword("_NORMALMAP");
+            EditorUtility.SetDirty(normalMat);
             AssetDatabase.SaveAssets();
         }
 
@@ -56,7 +92,7 @@ public static class RangeWebGLBuilder
         Camera cam = camGo.AddComponent<Camera>();
         cam.clearFlags = CameraClearFlags.SolidColor;
         cam.backgroundColor = new Color(0.66f, 0.80f, 0.92f);
-        cam.transform.position = new Vector3(0f, 2.05f, -3.4f);
+        cam.transform.position = new Vector3(0.28f, 1.84f, -1.90f);
         cam.farClipPlane = 5500f;
 
         // Bake exponential-squared outdoor horizon fog & trilight ambient into the scene so
@@ -74,13 +110,22 @@ public static class RangeWebGLBuilder
         RangeSandboxController controller = root.AddComponent<RangeSandboxController>();
         controller.TrailShaderKeepAlive = trailMat;
 
-        // Keep Standard shader and BoxCollider in WebGL build for runtime GameObject.CreatePrimitive calls.
+        // Keep Standard (+ _NORMALMAP) shader, Point Light (FORWARDADD) and BoxCollider in WebGL build.
         GameObject keepAlive = GameObject.CreatePrimitive(PrimitiveType.Cube);
         keepAlive.name = "ShaderKeepAlive";
         keepAlive.transform.position = new Vector3(0f, -200f, 0f);
         keepAlive.transform.localScale = Vector3.one * 0.01f;
+        Renderer keepR = keepAlive.GetComponent<Renderer>();
+        if (keepR != null && normalMat != null) keepR.sharedMaterial = normalMat;
         BoxCollider keepCol = keepAlive.GetComponent<BoxCollider>();
         if (keepCol != null) keepCol.enabled = false;
+
+        GameObject pointKeepAlive = new GameObject("MuzzleLightKeepAlive");
+        pointKeepAlive.transform.position = new Vector3(0f, -200f, 0f);
+        Light pointL = pointKeepAlive.AddComponent<Light>();
+        pointL.type = LightType.Point;
+        pointL.intensity = 0f;
+        pointL.range = 6f;
 
         EditorSceneManager.SaveScene(scene, scenePath);
         EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(scenePath, true) };
@@ -97,14 +142,15 @@ public static class RangeWebGLBuilder
         // on every static host without Content-Encoding proxy conflicts.
         PlayerSettings.companyName = "StackBAGG";
         PlayerSettings.productName = "DownRange3D";
-        PlayerSettings.bundleVersion = "0.8.0";
+        PlayerSettings.bundleVersion = "0.9.0";
         PlayerSettings.defaultWebScreenWidth = 1280;
         PlayerSettings.defaultWebScreenHeight = 720;
         PlayerSettings.runInBackground = true;
 
         QualitySettings.shadows = ShadowQuality.All;
         QualitySettings.shadowResolution = ShadowResolution.Medium;
-        QualitySettings.shadowDistance = 135f;
+        QualitySettings.shadowDistance = 145f;
+        QualitySettings.pixelLightCount = 4;
 
         PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
         PlayerSettings.WebGL.decompressionFallback = true;

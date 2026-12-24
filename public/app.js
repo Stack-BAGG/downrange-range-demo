@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.8.0";
+  var BUILD_VER = "0.9.0";
   var UNITY_TARGET = "DownRangeSandbox";
 
   // Swallow unrelated browser-injected errors (e.g., Brave/Firefox iOS `__firefox__` WKWebView hooks
@@ -43,6 +43,7 @@
   var soundBtn = document.getElementById("sound-btn");
   var scopeBtn = document.getElementById("scope-btn");
   var toggleScopeDock = document.getElementById("toggle-scope-dock");
+  var toggleGroupRings = document.getElementById("toggle-group-rings");
   var toggleSunset = document.getElementById("toggle-sunset");
   var scopeFrame = document.getElementById("scope-frame");
   var scopeBadge = document.getElementById("scope-badge");
@@ -95,6 +96,7 @@
     holdZero: false,
     barrierMode: 0,
     scopeEnabled: true,
+    groupRings: true,
     goldenHour: false,
     recoilNs: 5.0,
     audioTag: "Standard"
@@ -518,7 +520,7 @@
 
   function setControlsEnabled(enabled) {
     var items = [
-      fullscreenBtn, scopeBtn, toggleScopeDock, toggleSunset, toggleHoldZero, btnFire, btnFire5, btnClear, loadSelect,
+      fullscreenBtn, scopeBtn, toggleScopeDock, toggleGroupRings, toggleSunset, toggleHoldZero, btnFire, btnFire5, btnClear, loadSelect,
       sliderPitch, sliderYaw, sliderWind,
       toggleHot, toggleSlowMo, toggleSup, toggleBrake
     ].concat(zeroButtons, barrierButtons, camButtons);
@@ -750,6 +752,7 @@
     state.suppressor = !!d.suppressor;
     state.muzzleBrake = !!d.muzzleBrake;
     state.goldenHour = !!d.goldenHour;
+    state.groupRings = d.groupRings !== undefined ? !!d.groupRings : true;
 
     setToggleState(toggleHot, state.highHotAir);
     setToggleState(toggleSlowMo, state.slowMo);
@@ -757,6 +760,10 @@
     setToggleState(toggleBrake, state.muzzleBrake);
     setToggleState(toggleSunset, state.goldenHour);
     toggleSunset.textContent = state.goldenHour ? "Lighting: Golden Hour" : "Lighting: Daylight";
+    if (toggleGroupRings) {
+      setToggleState(toggleGroupRings, state.groupRings);
+      toggleGroupRings.textContent = state.groupRings ? "Group Rings on Target: ON" : "Group Rings on Target: OFF";
+    }
     setActiveZero(d.targetIndex, !!d.isHighArc);
     setActiveCam(d.cameraMode);
   };
@@ -773,6 +780,13 @@
     state.goldenHour = !state.goldenHour;
     sendUnity("JsSetGoldenHour", state.goldenHour ? "1" : "0");
   });
+
+  if (toggleGroupRings) {
+    toggleGroupRings.addEventListener("click", function () {
+      state.groupRings = !state.groupRings;
+      sendUnity("JsSetGroupRings", state.groupRings ? "1" : "0");
+    });
+  }
 
   soundBtn.addEventListener("click", function () {
     soundEnabled = !soundEnabled;
