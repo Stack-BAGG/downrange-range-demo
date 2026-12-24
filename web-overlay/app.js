@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  var BUILD_VER = "0.9.0";
+  var BUILD_VER = "0.9.1";
   var UNITY_TARGET = "DownRangeSandbox";
 
   // Swallow unrelated browser-injected errors (e.g., Brave/Firefox iOS `__firefox__` WKWebView hooks
@@ -638,6 +638,7 @@
       }
       loadingOverlay.classList.add("hidden");
       setControlsEnabled(true);
+      syncCanvasDpr();
     }
 
     if (typeof d.loadIndex === "number" && loadSelect.value !== String(d.loadIndex)) {
@@ -767,6 +768,19 @@
     setActiveZero(d.targetIndex, !!d.isHighArc);
     setActiveCam(d.cameraMode);
   };
+
+  function syncCanvasDpr() {
+    if (!engineReady || !canvas) return;
+    var cssW = canvas.clientWidth || window.innerWidth || 1;
+    var dpr = canvas.width > 0 ? (canvas.width / cssW) : (window.devicePixelRatio || 1);
+    if (dpr > 0 && isFinite(dpr)) {
+      sendUnity("JsSetCanvasDpr", dpr.toFixed(3));
+    }
+  }
+
+  window.addEventListener("resize", function () {
+    setTimeout(syncCanvasDpr, 60);
+  });
 
   function toggleScope() {
     state.scopeEnabled = !state.scopeEnabled;

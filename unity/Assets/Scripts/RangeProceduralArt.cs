@@ -476,33 +476,49 @@ namespace StackBAGG.Downrange.WebDemo
             // Rear canvas rabbit-ear sandbag cradling rifle/shotgun buttstock cleanly at y ~ 1.43 m
             CreateMeshObject(bay.transform, "RearRestBag", _sandbagMesh, new Vector3(0f, benchY + 0.150f, -0.78f), Quaternion.identity, new Vector3(0.21f, 0.22f, 0.18f), bagMat, castShadows: true);
 
-            // Compact tabletop Doppler / Optical Ballistic Chronograph (front-right on bench — StackBAGG lab detail!)
-            GameObject chrono = new GameObject("TabletopChronograph");
+            // Compact pocket Doppler Radar Chronograph on mini-tripod sitting beside the rifle (Garmin Xero / LabRadar style)
+            GameObject chrono = new GameObject("TabletopRadarChronograph");
             chrono.transform.SetParent(bay.transform, false);
-            chrono.transform.localPosition = new Vector3(0.56f, benchY + 0.04f, 0.22f);
-            chrono.transform.localRotation = Quaternion.Euler(0f, -18f, 0f);
-            CreateDecorBox(chrono.transform, "ChronoBody", new Vector3(0f, 0.045f, 0f), new Vector3(0.18f, 0.09f, 0.11f), CreateSolidPbrMaterial(new Color(0.12f, 0.15f, 0.20f), 0.35f, 0.3f));
-            CreateDecorBox(chrono.transform, "ChronoAccent", new Vector3(0f, 0.092f, 0f), new Vector3(0.185f, 0.012f, 0.115f), CreateSolidPbrMaterial(new Color(0.84f, 0.67f, 0.20f), 0.35f, 0.4f), castShadows: false);
-            // Glowing LCD face angled toward shooter
+            chrono.transform.localPosition = new Vector3(0.45f, benchY + 0.04f, -0.02f);
+            chrono.transform.localRotation = Quaternion.Euler(0f, -14f, 0f);
+
+            // Folding 3-leg mini-tripod + neck stem
+            for (int leg = 0; leg < 3; leg++)
+            {
+                float yaw = leg * 120f + 30f;
+                GameObject legPivot = new GameObject($"TripodLegPivot_{leg}");
+                legPivot.transform.SetParent(chrono.transform, false);
+                legPivot.transform.localPosition = new Vector3(0f, 0.055f, 0f);
+                legPivot.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
+                GameObject legBar = CreateDecorBox(legPivot.transform, $"Leg_{leg}", new Vector3(0f, -0.028f, 0.036f), new Vector3(0.011f, 0.078f, 0.011f), metalMat, castShadows: false);
+                legBar.transform.localRotation = Quaternion.Euler(46f, 0f, 0f);
+            }
+            CreateDecorBox(chrono.transform, "TripodCollar", new Vector3(0f, 0.062f, 0f), new Vector3(0.026f, 0.024f, 0.026f), gunmetalMat, castShadows: false);
+
+            // Compact matte-charcoal Doppler radar wedge housing + top bezel + forward copper-gold radar emitter patch
+            Material radarBodyMat = CreateSolidPbrMaterial(new Color(0.13f, 0.16f, 0.21f), 0.36f, 0.35f);
+            Material radarPatchMat = CreateSolidPbrMaterial(new Color(0.76f, 0.56f, 0.22f), 0.45f, 0.65f);
+            GameObject radarHead = new GameObject("RadarHead");
+            radarHead.transform.SetParent(chrono.transform, false);
+            radarHead.transform.localPosition = new Vector3(0f, 0.125f, 0f);
+            radarHead.transform.localRotation = Quaternion.Euler(-8f, 0f, 0f);
+            CreateDecorBox(radarHead.transform, "RadarHousing", Vector3.zero, new Vector3(0.132f, 0.102f, 0.048f), radarBodyMat);
+            CreateDecorBox(radarHead.transform, "RadarBezel", new Vector3(0f, 0.052f, 0f), new Vector3(0.134f, 0.008f, 0.050f), radarPatchMat, castShadows: false);
+            // Front Doppler emitter window aimed downrange (+Z)
+            CreateDecorBox(radarHead.transform, "RadarEmitterFace", new Vector3(0f, 0f, 0.025f), new Vector3(0.104f, 0.076f, 0.004f), radarPatchMat, castShadows: false);
+            // Live amber OLED velocity readout facing shooter (-Z)
             GameObject screen = GameObject.CreatePrimitive(PrimitiveType.Quad);
             screen.name = "ChronoScreen";
             Collider scCol = screen.GetComponent<Collider>();
             if (scCol != null) UnityEngine.Object.Destroy(scCol);
-            screen.transform.SetParent(chrono.transform, false);
-            screen.transform.localPosition = new Vector3(0f, 0.048f, -0.057f);
-            screen.transform.localScale = new Vector3(0.13f, 0.06f, 1f);
+            screen.transform.SetParent(radarHead.transform, false);
+            screen.transform.localPosition = new Vector3(0f, 0.002f, -0.0255f);
+            screen.transform.localScale = new Vector3(0.108f, 0.060f, 1f);
             Renderer sr = screen.GetComponent<Renderer>();
             Material sm = new Material(_unlitShader);
             sm.mainTexture = _chronoScreenTex;
             sr.sharedMaterial = sm;
             sr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            // Twin sky-screen sensor rods + top diffuser strip
-            Material rodMat = CreateSolidPbrMaterial(new Color(0.75f, 0.78f, 0.82f), 0.65f, 0.8f);
-            GameObject rodL = CreateDecorBox(chrono.transform, "ChronoRodL", new Vector3(-0.08f, 0.16f, 0f), new Vector3(0.008f, 0.16f, 0.008f), rodMat, castShadows: false);
-            rodL.transform.localRotation = Quaternion.Euler(0f, 0f, 14f);
-            GameObject rodR = CreateDecorBox(chrono.transform, "ChronoRodR", new Vector3(0.08f, 0.16f, 0f), new Vector3(0.008f, 0.16f, 0.008f), rodMat, castShadows: false);
-            rodR.transform.localRotation = Quaternion.Euler(0f, 0f, -14f);
-            CreateDecorBox(chrono.transform, "ChronoDiffuser", new Vector3(0f, 0.235f, 0f), new Vector3(0.22f, 0.01f, 0.06f), CreateSolidPbrMaterial(new Color(0.94f, 0.94f, 0.92f), 0.1f), castShadows: false);
 
             // Detailed olive-drab metal ammo can with lid lip, carry latch & gold stencil
             Material oliveMat = CreateSolidPbrMaterial(new Color(0.21f, 0.28f, 0.19f), 0.24f, 0.35f);

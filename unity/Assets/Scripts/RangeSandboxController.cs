@@ -23,8 +23,11 @@ namespace StackBAGG.Downrange.WebDemo
 #if UNITY_WEBGL && !UNITY_EDITOR
         [DllImport("__Internal")]
         private static extern void Downrange_OnTelemetry(string json);
+        [DllImport("__Internal")]
+        private static extern float Downrange_GetCanvasDpr();
 #else
         private static void Downrange_OnTelemetry(string json) { }
+        private static float Downrange_GetCanvasDpr() => 1.0f;
 #endif
 
         private enum CameraMode
@@ -85,18 +88,80 @@ namespace StackBAGG.Downrange.WebDemo
             public double RetainedPct;
         }
 
+        private readonly struct GroupSeriesKey : IEquatable<GroupSeriesKey>
+        {
+            public readonly int LoadIndex;
+            public readonly int BarrierModeInt;
+            public readonly int WindMph;
+            public readonly bool HighHotAir;
+            public readonly bool Suppressor;
+            public readonly bool MuzzleBrake;
+
+            public GroupSeriesKey(int loadIndex, int barrierModeInt, int windMph, bool highHotAir, bool suppressor, bool muzzleBrake)
+            {
+                LoadIndex = loadIndex;
+                BarrierModeInt = barrierModeInt;
+                WindMph = windMph;
+                HighHotAir = highHotAir;
+                Suppressor = suppressor;
+                MuzzleBrake = muzzleBrake;
+            }
+
+            public bool Equals(GroupSeriesKey other) =>
+                LoadIndex == other.LoadIndex &&
+                BarrierModeInt == other.BarrierModeInt &&
+                WindMph == other.WindMph &&
+                HighHotAir == other.HighHotAir &&
+                Suppressor == other.Suppressor &&
+                MuzzleBrake == other.MuzzleBrake;
+
+            public override bool Equals(object obj) => obj is GroupSeriesKey other && Equals(other);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = LoadIndex * 397 ^ BarrierModeInt;
+                    h = (h * 397) ^ WindMph;
+                    h = (h * 397) ^ (HighHotAir ? 1 : 0);
+                    h = (h * 397) ^ (Suppressor ? 2 : 0);
+                    h = (h * 397) ^ (MuzzleBrake ? 4 : 0);
+                    return h;
+                }
+            }
+        }
+
+        private readonly struct TargetGroupKey : IEquatable<TargetGroupKey>
+        {
+            public readonly int TargetIndex;
+            public readonly GroupSeriesKey Series;
+
+            public TargetGroupKey(int targetIndex, GroupSeriesKey series)
+            {
+                TargetIndex = targetIndex;
+                Series = series;
+            }
+
+            public bool Equals(TargetGroupKey other) => TargetIndex == other.TargetIndex && Series.Equals(other.Series);
+            public override bool Equals(object obj) => obj is TargetGroupKey other && Equals(other);
+            public override int GetHashCode() => unchecked((TargetIndex * 397) ^ Series.GetHashCode());
+        }
+
         private struct TrailTrack
         {
             public LineRenderer Lr;
             public Vector3 LastCommitted;
             public int CommittedCount;
             public bool IsHighArc;
+            public Color BaseColor;
+            public bool TransonicCrossed;
         }
 
         private struct ActiveFlightInfo
         {
             public ProjectileState InitialState;
             public EffectiveShot Shot;
+            public GroupSeriesKey Setup;
             public bool HadWind;
             public bool IsHighArc;
             public Vector3 LastPos;
@@ -269,11 +334,11 @@ namespace StackBAGG.Downrange.WebDemo
         private readonly Dictionary<int, TrailTrack> _trails = new Dictionary<int, TrailTrack>();
         private readonly Dictionary<int, ActiveFlightInfo> _activeFlights = new Dictionary<int, ActiveFlightInfo>();
         private readonly Dictionary<int, double> _projectileDiametersM = new Dictionary<int, double>();
-        private readonly Dictionary<int, int> _projectileLoads = new Dictionary<int, int>();
+        private readonly Dictionary<int, GroupSeriesKey> _projectileSetups = new Dictionary<int, GroupSeriesKey>();
         private readonly Dictionary<int, BarrierPassInfo> _projectileBarrierPasses = new Dictionary<int, BarrierPassInfo>();
-        private readonly Dictionary<int, int> _loadColorSlots = new Dictionary<int, int>();
-        private readonly Dictionary<long, List<Vector2>> _targetGroups = new Dictionary<long, List<Vector2>>();
-        private readonly List<int> _firedLoadOrder = new List<int>(8);
+        private readonly Dictionary<GroupSeriesKey, int> _setupColorSlots = new Dictionary<GroupSeriesKey, int>();
+        private readonly Dictionary<TargetGroupKey, List<Vector2>> _targetGroups = new Dictionary<TargetGroupKey, List<Vector2>>();
+        private readonly List<GroupSeriesKey> _firedSetupOrder = new List<GroupSeriesKey>(8);
         private readonly Queue<GameObject> _impactMarkers = new Queue<GameObject>();
         private readonly Queue<int> _trailOrder = new Queue<int>();
         private readonly List<ImpactFlash> _impactFlashes = new List<ImpactFlash>(16);
@@ -284,6 +349,8 @@ namespace StackBAGG.Downrange.WebDemo
 
         private int _lastScreenW = -1;
         private int _lastScreenH = -1;
+        private float _jsCanvasDpr = 0f;
+        private float _lastScopeDpr = -1f;
         private float _scopeLeftPct;
         private float _scopeTopPct;
         private float _scopeWidthPct;
@@ -408,6 +475,7 @@ namespace StackBAGG.Downrange.WebDemo
             else
             {
                 PositionAndResetBarrier();
+                UpdateAllTrailsForCamera();
                 EmitTelemetry();
             }
         }
@@ -507,8 +575,19 @@ namespace StackBAGG.Downrange.WebDemo
             if (int.TryParse(modeIdxStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int m))
             {
                 _cameraMode = (CameraMode)Mathf.Clamp(m, 0, 3);
+                UpdateAllTrailsForCamera();
                 UpdateScopeCamera(forceEmit: false);
                 EmitTelemetry();
+            }
+        }
+
+        public void JsSetCanvasDpr(string dprStr)
+        {
+            if (!_isReady) return;
+            if (float.TryParse(dprStr, NumberStyles.Float, CultureInfo.InvariantCulture, out float dpr) && dpr > 0.25f)
+            {
+                _jsCanvasDpr = Mathf.Clamp(dpr, 0.5f, 4.0f);
+                UpdateScopeCamera(forceEmit: true);
             }
         }
 
@@ -540,34 +619,66 @@ namespace StackBAGG.Downrange.WebDemo
         private static bool ParseBool(string s) =>
             s == "1" || string.Equals(s, "true", StringComparison.OrdinalIgnoreCase);
 
-        // ===== Per-Load Color Assignment & Group Stats =====
+        // ===== Per-Setup Color Assignment & Group Stats =====
 
-        private int GetOrAssignColorSlot(int loadIndex)
+        private GroupSeriesKey BuildCurrentSetupKey()
         {
-            if (!_loadColorSlots.TryGetValue(loadIndex, out int slot))
+            int barrierInt = _isHighArc ? 0 : (int)_barrierMode;
+            return new GroupSeriesKey(
+                _selectedLoad,
+                barrierInt,
+                Mathf.RoundToInt(_crosswindMph),
+                _highHotAir,
+                _suppressor,
+                _muzzleBrake);
+        }
+
+        private string FormatSetupGroupLabel(GroupSeriesKey setup)
+        {
+            string baseLabel = setup.LoadIndex >= 0 && setup.LoadIndex < _presets.Count
+                ? _presets[setup.LoadIndex].ShortLabel
+                : "Load";
+            List<string> tags = null;
+            if (setup.BarrierModeInt == (int)BarrierMode.Drywall) (tags ??= new List<string>(3)).Add("Drywall");
+            else if (setup.BarrierModeInt == (int)BarrierMode.PineWood) (tags ??= new List<string>(3)).Add("Wood");
+            else if (setup.BarrierModeInt == (int)BarrierMode.Ar500Armor) (tags ??= new List<string>(3)).Add("AR500");
+
+            if (setup.Suppressor && setup.MuzzleBrake) (tags ??= new List<string>(3)).Add("Sup+Brk");
+            else if (setup.Suppressor) (tags ??= new List<string>(3)).Add("Sup");
+            else if (setup.MuzzleBrake) (tags ??= new List<string>(3)).Add("Brake");
+
+            if (setup.WindMph > 0) (tags ??= new List<string>(3)).Add($"{setup.WindMph}mph");
+            if (setup.HighHotAir) (tags ??= new List<string>(3)).Add("5k ft");
+
+            return tags == null ? baseLabel : $"{baseLabel} · {string.Join(" · ", tags)}";
+        }
+
+        private int GetOrAssignColorSlot(GroupSeriesKey setup)
+        {
+            if (!_setupColorSlots.TryGetValue(setup, out int slot))
             {
-                slot = _firedLoadOrder.Count % StringHaloColors.Length;
-                _loadColorSlots[loadIndex] = slot;
-                _firedLoadOrder.Add(loadIndex);
+                slot = _firedSetupOrder.Count % StringHaloColors.Length;
+                _setupColorSlots[setup] = slot;
+                _firedSetupOrder.Add(setup);
             }
             return slot;
         }
 
-        private string PeekLoadColorHex(int loadIndex)
+        private string PeekCurrentSetupColorHex()
         {
-            if (_loadColorSlots.TryGetValue(loadIndex, out int slot))
+            GroupSeriesKey setup = BuildCurrentSetupKey();
+            if (_setupColorSlots.TryGetValue(setup, out int slot))
             {
                 return StringColorHexes[slot];
             }
-            int nextSlot = _firedLoadOrder.Count % StringHaloColors.Length;
+            int nextSlot = _firedSetupOrder.Count % StringHaloColors.Length;
             return StringColorHexes[nextSlot];
         }
 
-        private static long GroupKey(int targetIdx, int loadIdx) => ((long)targetIdx << 16) | (uint)loadIdx;
-
-        private void RecordTargetGroupHit(int targetIdx, int loadIdx, float xIn, float yIn)
+        private void RecordTargetGroupHit(int targetIdx, GroupSeriesKey setup, float xIn, float yIn)
         {
-            long key = GroupKey(targetIdx, loadIdx);
+            GetOrAssignColorSlot(setup);
+            TargetGroupKey key = new TargetGroupKey(targetIdx, setup);
             if (!_targetGroups.TryGetValue(key, out List<Vector2> hits))
             {
                 hits = new List<Vector2>(16);
@@ -578,7 +689,7 @@ namespace StackBAGG.Downrange.WebDemo
 
         private GroupStatPayload[] BuildSelectedTargetGroups()
         {
-            if (_targets == null || _targets.Length == 0 || _firedLoadOrder.Count == 0)
+            if (_targets == null || _targets.Length == 0 || _firedSetupOrder.Count == 0)
             {
                 return Array.Empty<GroupStatPayload>();
             }
@@ -587,10 +698,10 @@ namespace StackBAGG.Downrange.WebDemo
             double inchesPerMoa = (target.Yards / 100.0) * 1.04719755;
             List<GroupStatPayload> list = new List<GroupStatPayload>(4);
 
-            for (int i = 0; i < _firedLoadOrder.Count; i++)
+            for (int i = 0; i < _firedSetupOrder.Count; i++)
             {
-                int loadIdx = _firedLoadOrder[i];
-                long key = GroupKey(_selectedTargetIndex, loadIdx);
+                GroupSeriesKey setup = _firedSetupOrder[i];
+                TargetGroupKey key = new TargetGroupKey(_selectedTargetIndex, setup);
                 if (!_targetGroups.TryGetValue(key, out List<Vector2> hits) || hits.Count == 0)
                 {
                     continue;
@@ -618,12 +729,12 @@ namespace StackBAGG.Downrange.WebDemo
                 }
                 double spreadIn = Math.Sqrt(maxDistSq);
                 double spreadMoa = inchesPerMoa > 1e-6 ? spreadIn / inchesPerMoa : 0.0;
-                int slot = _loadColorSlots.TryGetValue(loadIdx, out int s) ? s : 0;
+                int slot = _setupColorSlots.TryGetValue(setup, out int s) ? s : 0;
 
                 list.Add(new GroupStatPayload
                 {
-                    loadIndex = loadIdx,
-                    shortLabel = _presets[loadIdx].ShortLabel,
+                    loadIndex = setup.LoadIndex,
+                    shortLabel = FormatSetupGroupLabel(setup),
                     colorHex = StringColorHexes[slot],
                     count = hits.Count,
                     spreadIn = spreadIn,
@@ -862,15 +973,15 @@ namespace StackBAGG.Downrange.WebDemo
 
             Array.Copy(station.HolePixels, station.FacePixels, station.HolePixels.Length);
 
-            if (_groupRings && _firedLoadOrder.Count > 0)
+            if (_groupRings && _firedSetupOrder.Count > 0)
             {
                 float pxPerInch = (float)(BallisticMath.MetersPerInch / station.SizeM) * TargetTexSize;
                 float halfPx = (TargetTexSize - 1) * 0.5f;
 
-                for (int i = 0; i < _firedLoadOrder.Count; i++)
+                for (int i = 0; i < _firedSetupOrder.Count; i++)
                 {
-                    int loadIdx = _firedLoadOrder[i];
-                    long key = GroupKey(targetIdx, loadIdx);
+                    GroupSeriesKey setup = _firedSetupOrder[i];
+                    TargetGroupKey key = new TargetGroupKey(targetIdx, setup);
                     if (!_targetGroups.TryGetValue(key, out List<Vector2> hits) || hits.Count < 2)
                     {
                         continue;
@@ -911,17 +1022,21 @@ namespace StackBAGG.Downrange.WebDemo
                         if (dist > circleRadiusIn) circleRadiusIn = dist;
                     }
 
-                    int slot = _loadColorSlots.TryGetValue(loadIdx, out int s) ? s : 0;
+                    int slot = _setupColorSlots.TryGetValue(setup, out int s) ? s : 0;
                     Color32 col = StringHaloColors[slot];
 
                     float cxPx = halfPx + circleCenterIn.x * pxPerInch;
                     float cyPx = halfPx + circleCenterIn.y * pxPerInch;
-                    float rPx = Mathf.Max(10f, circleRadiusIn * pxPerInch + 6f);
+                    float rPx = Mathf.Max(14f, circleRadiusIn * pxPerInch + 8f);
                     DrawDashedOverlayRing(station.FacePixels, TargetTexSize, cxPx, cyPx, rPx, col);
 
-                    float mpiX = halfPx + meanXIn * pxPerInch;
-                    float mpiY = halfPx + meanYIn * pxPerInch;
-                    DrawMpiCrosshair(station.FacePixels, TargetTexSize, Mathf.RoundToInt(mpiX), Mathf.RoundToInt(mpiY), col);
+                    // Only draw the subtle center "+" MPI marker when the group is wide enough that it will not obscure bullet holes
+                    if (rPx >= 28f)
+                    {
+                        float mpiX = halfPx + meanXIn * pxPerInch;
+                        float mpiY = halfPx + meanYIn * pxPerInch;
+                        DrawMpiCrosshair(station.FacePixels, TargetTexSize, Mathf.RoundToInt(mpiX), Mathf.RoundToInt(mpiY), col);
+                    }
                 }
             }
 
@@ -981,23 +1096,20 @@ namespace StackBAGG.Downrange.WebDemo
         private static void DrawMpiCrosshair(Color32[] pixels, int texSize, int cx, int cy, Color32 col)
         {
             Color32 dark = new Color32(10, 14, 22, 255);
-            const int arm = 12;
-            // Subtle dark outline so MPI "+" reads sharply on both cream paper and black scoring rings
+            const int arm = 6;
+            // Compact, delicate MPI "+" that leaves surrounding bullet holes clearly readable
             for (int d = -arm - 1; d <= arm + 1; d++)
             {
-                for (int w = -2; w <= 2; w++)
+                for (int w = -1; w <= 1; w++)
                 {
-                    BlendPixel(pixels, texSize, cx + d, cy + w, dark, 0.68f);
-                    BlendPixel(pixels, texSize, cx + w, cy + d, dark, 0.68f);
+                    BlendPixel(pixels, texSize, cx + d, cy + w, dark, 0.48f);
+                    BlendPixel(pixels, texSize, cx + w, cy + d, dark, 0.48f);
                 }
             }
             for (int d = -arm; d <= arm; d++)
             {
-                for (int w = -1; w <= 1; w++)
-                {
-                    BlendPixel(pixels, texSize, cx + d, cy + w, col, 0.96f);
-                    BlendPixel(pixels, texSize, cx + w, cy + d, col, 0.96f);
-                }
+                BlendPixel(pixels, texSize, cx + d, cy, col, 0.92f);
+                BlendPixel(pixels, texSize, cx, cy + d, col, 0.92f);
             }
         }
 
@@ -1600,6 +1712,7 @@ namespace StackBAGG.Downrange.WebDemo
             _pitchDeg = (float)(0.5 * (lo + hi));
             ApplyRuntimeConfig();
             PositionAndResetBarrier();
+            UpdateAllTrailsForCamera();
             UpdateScopeCamera(forceEmit: false);
             _shotSummary = $"Zeroed {_presets[_selectedLoad].Label} on {target.Yards} yd bullseye ({_pitchDeg:F2}° elev).";
             EmitTelemetry();
@@ -1617,6 +1730,7 @@ namespace StackBAGG.Downrange.WebDemo
             _cameraMode = CameraMode.SideArc;
             ApplyRuntimeConfig();
             PositionAndResetBarrier();
+            UpdateAllTrailsForCamera();
             UpdateScopeCamera(forceEmit: false);
             _shotSummary = $"33° max-range safety arc ready for {_presets[_selectedLoad].Label}. Tap FIRE!";
             EmitTelemetry();
@@ -1656,8 +1770,9 @@ namespace StackBAGG.Downrange.WebDemo
             _hasHit = false;
             _timedOut = false;
 
-            // Lock in this load's color slot for both 3D trail and reactive bullseye holes
-            GetOrAssignColorSlot(_selectedLoad);
+            // Lock in this setup's color slot (separating barrier, wind, air, or muzzle-device changes into distinct groups)
+            GroupSeriesKey shotSetup = BuildCurrentSetupKey();
+            GetOrAssignColorSlot(shotSetup);
 
             int pelletsToSpawn = preset.VisualPelletCap > 0
                 ? Math.Min(fullShot.PelletCount, preset.VisualPelletCap)
@@ -1680,11 +1795,12 @@ namespace StackBAGG.Downrange.WebDemo
                     if (id >= 0)
                     {
                         _projectileDiametersM[id] = fullShot.BulletDiameterM;
-                        _projectileLoads[id] = _selectedLoad;
+                        _projectileSetups[id] = shotSetup;
                         _activeFlights[id] = new ActiveFlightInfo
                         {
                             InitialState = st,
                             Shot = fullShot,
+                            Setup = shotSetup,
                             HadWind = _crosswindMph > 0.001f,
                             IsHighArc = _isHighArc,
                             LastPos = muzzlePos,
@@ -1733,17 +1849,80 @@ namespace StackBAGG.Downrange.WebDemo
 
         private Color GetProjectileColor(int id)
         {
-            int loadIdx = _projectileLoads.TryGetValue(id, out int l) ? l : _selectedLoad;
-            int slot = _loadColorSlots.TryGetValue(loadIdx, out int s) ? s : 0;
+            GroupSeriesKey setup = _projectileSetups.TryGetValue(id, out GroupSeriesKey sKey) ? sKey : BuildCurrentSetupKey();
+            int slot = _setupColorSlots.TryGetValue(setup, out int s) ? s : 0;
             Color32 c = StringHaloColors[slot];
             return new Color(c.r / 255f, c.g / 255f, c.b / 255f, 1f);
         }
 
         private Color32 GetProjectileColor32(int id)
         {
-            int loadIdx = _projectileLoads.TryGetValue(id, out int l) ? l : _selectedLoad;
-            int slot = _loadColorSlots.TryGetValue(loadIdx, out int s) ? s : 0;
+            GroupSeriesKey setup = _projectileSetups.TryGetValue(id, out GroupSeriesKey sKey) ? sKey : BuildCurrentSetupKey();
+            int slot = _setupColorSlots.TryGetValue(setup, out int s) ? s : 0;
             return StringHaloColors[slot];
+        }
+
+        private void ApplyTrailStyleForCamera(in TrailTrack track)
+        {
+            if (track.Lr == null) return;
+
+            // In Target view (without a barrier), hide trails so wide close-up bands never obstruct the bullseye;
+            // in Target+Barrier or Follow views, thin & fade trails so trajectories stay subtle beside the lens.
+            if (_cameraMode == CameraMode.TargetSpotter && _barrierMode == BarrierMode.None)
+            {
+                track.Lr.enabled = false;
+                return;
+            }
+
+            track.Lr.enabled = true;
+            float startW, endW, a0, aMid, aEnd;
+
+            if (_cameraMode == CameraMode.TargetSpotter)
+            {
+                startW = track.IsHighArc ? 0.25f : 0.0045f;
+                endW = track.IsHighArc ? 0.60f : 0.0065f;
+                a0 = 0.06f; aMid = 0.28f; aEnd = 0.44f;
+            }
+            else if (_cameraMode == CameraMode.FollowShot)
+            {
+                startW = track.IsHighArc ? 0.28f : 0.006f;
+                endW = track.IsHighArc ? 0.72f : 0.011f;
+                a0 = 0.05f; aMid = 0.20f; aEnd = 0.34f;
+            }
+            else
+            {
+                startW = track.IsHighArc ? 0.55f : 0.014f;
+                endW = track.IsHighArc ? 1.65f : 0.026f;
+                a0 = 0.16f; aMid = 0.70f; aEnd = 0.96f;
+            }
+
+            track.Lr.startWidth = startW;
+            track.Lr.endWidth = endW;
+
+            Color tipCol = Color.Lerp(track.BaseColor, Color.white, track.TransonicCrossed ? 0.72f : 0.45f);
+            Gradient grad = new Gradient();
+            grad.SetKeys(
+                new[]
+                {
+                    new GradientColorKey(track.BaseColor, 0f),
+                    new GradientColorKey(track.BaseColor, 0.72f),
+                    new GradientColorKey(tipCol, 1f)
+                },
+                new[]
+                {
+                    new GradientAlphaKey(a0, 0f),
+                    new GradientAlphaKey(aMid, 0.65f),
+                    new GradientAlphaKey(aEnd, 1f)
+                });
+            track.Lr.colorGradient = grad;
+        }
+
+        private void UpdateAllTrailsForCamera()
+        {
+            foreach (TrailTrack track in _trails.Values)
+            {
+                ApplyTrailStyleForCamera(in track);
+            }
         }
 
         private void HandleSegment(int id, Vector3 from, Vector3 to)
@@ -1790,7 +1969,7 @@ namespace StackBAGG.Downrange.WebDemo
                     }
                     _vfx?.RemoveBulletHead(oldId);
                     _projectileDiametersM.Remove(oldId);
-                    _projectileLoads.Remove(oldId);
+                    _projectileSetups.Remove(oldId);
                     _projectileBarrierPasses.Remove(oldId);
                     if (oldId != _trackedProjectileId)
                     {
@@ -1802,24 +1981,7 @@ namespace StackBAGG.Downrange.WebDemo
                 GameObject go = new GameObject($"Trail_{id}");
                 go.layer = TrailLayer;
                 LineRenderer lr = go.AddComponent<LineRenderer>();
-                lr.startWidth = highArcShot ? 0.55f : 0.014f;
-                lr.endWidth = highArcShot ? 1.65f : 0.028f;
                 lr.material = _trailMaterial;
-                Gradient grad = new Gradient();
-                grad.SetKeys(
-                    new[]
-                    {
-                        new GradientColorKey(trailColor, 0f),
-                        new GradientColorKey(trailColor, 0.72f),
-                        new GradientColorKey(Color.Lerp(trailColor, Color.white, 0.45f), 1f)
-                    },
-                    new[]
-                    {
-                        new GradientAlphaKey(0.16f, 0f),
-                        new GradientAlphaKey(0.70f, 0.65f),
-                        new GradientAlphaKey(0.98f, 1f)
-                    });
-                lr.colorGradient = grad;
                 lr.positionCount = 2;
                 lr.SetPosition(0, from);
                 lr.SetPosition(1, to);
@@ -1829,8 +1991,11 @@ namespace StackBAGG.Downrange.WebDemo
                     Lr = lr,
                     LastCommitted = from,
                     CommittedCount = 1,
-                    IsHighArc = highArcShot
+                    IsHighArc = highArcShot,
+                    BaseColor = trailColor,
+                    TransonicCrossed = false
                 };
+                ApplyTrailStyleForCamera(in track);
                 _trails[id] = track;
                 _trailOrder.Enqueue(id);
                 return;
@@ -1853,15 +2018,9 @@ namespace StackBAGG.Downrange.WebDemo
         {
             if (_trails.TryGetValue(id, out TrailTrack track) && track.Lr != null)
             {
-                Color c = GetProjectileColor(id);
-                Gradient grad = track.Lr.colorGradient;
-                GradientColorKey[] ckeys = grad.colorKeys;
-                if (ckeys != null && ckeys.Length > 0)
-                {
-                    ckeys[ckeys.Length - 1].color = Color.Lerp(c, Color.white, 0.72f);
-                    grad.colorKeys = ckeys;
-                    track.Lr.colorGradient = grad;
-                }
+                track.TransonicCrossed = true;
+                _trails[id] = track;
+                ApplyTrailStyleForCamera(in track);
             }
         }
 
@@ -1939,7 +2098,8 @@ namespace StackBAGG.Downrange.WebDemo
             double fps = evt.StateAtImpact.SpeedMps / BallisticMath.MetersPerFoot;
             double energyJ = evt.Impact.ImpactEnergyJ;
             double energyFtLb = energyJ * 0.737562;
-            int projLoadIdx = _projectileLoads.TryGetValue(evt.ProjectileId, out int l) ? l : _selectedLoad;
+            GroupSeriesKey projSetup = _projectileSetups.TryGetValue(evt.ProjectileId, out GroupSeriesKey sk) ? sk : BuildCurrentSetupKey();
+            int projLoadIdx = projSetup.LoadIndex;
             Color32 haloColor = GetProjectileColor32(evt.ProjectileId);
             Color flashTint = GetProjectileColor(evt.ProjectileId);
             double diaM = _projectileDiametersM.TryGetValue(evt.ProjectileId, out double d)
@@ -2044,20 +2204,27 @@ namespace StackBAGG.Downrange.WebDemo
 
             if (isTargetBoard)
             {
+                GroupSeriesKey recordedSetup = cameThroughBarrier
+                    ? projSetup
+                    : new GroupSeriesKey(projSetup.LoadIndex, 0, projSetup.WindMph, projSetup.HighHotAir, projSetup.Suppressor, projSetup.MuzzleBrake);
+                int recordedSlot = GetOrAssignColorSlot(recordedSetup);
+                Color32 holeHalo = StringHaloColors[recordedSlot];
+                Color holeFlash = new Color(holeHalo.r / 255f, holeHalo.g / 255f, holeHalo.b / 255f, 1f);
+
                 ringLabel = StampTargetBulletHole(
                     ref _targets[hitTargetIdx],
                     evt.Point,
                     diaM,
-                    haloColor,
+                    holeHalo,
                     out isBullseye,
                     out radiusIn,
                     out float offsetXIn,
                     out float offsetYIn);
-                RecordTargetGroupHit(hitTargetIdx, projLoadIdx, offsetXIn, offsetYIn);
+                RecordTargetGroupHit(hitTargetIdx, recordedSetup, offsetXIn, offsetYIn);
                 RefreshTargetFaceWithGroupOverlays(hitTargetIdx);
                 _targets[hitTargetIdx].FlashTimer = 0.4f;
                 _targets[hitTargetIdx].ShudderTimer = 0.32f;
-                SpawnTargetHitFlash(_targets[hitTargetIdx], evt.Point, isBullseye, flashTint);
+                SpawnTargetHitFlash(_targets[hitTargetIdx], evt.Point, isBullseye, holeFlash);
                 if (isBullseye)
                 {
                     _vfx?.SpawnImpactBurst(evt.Point, Vector3.back, inDir, RangeVfxManager.ImpactVfxType.SteelSparks, false);
@@ -2188,11 +2355,11 @@ namespace StackBAGG.Downrange.WebDemo
             _activeFlights.Clear();
             _trailOrder.Clear();
             _projectileDiametersM.Clear();
-            _projectileLoads.Clear();
+            _projectileSetups.Clear();
             _projectileBarrierPasses.Clear();
-            _loadColorSlots.Clear();
+            _setupColorSlots.Clear();
             _targetGroups.Clear();
-            _firedLoadOrder.Clear();
+            _firedSetupOrder.Clear();
 
             while (_impactMarkers.Count > 0)
             {
@@ -2230,6 +2397,13 @@ namespace StackBAGG.Downrange.WebDemo
             return _scopeEnabled && _cameraMode != CameraMode.TargetSpotter && !_isHighArc;
         }
 
+        private float GetEffectiveCanvasDpr()
+        {
+            if (_jsCanvasDpr > 0.25f) return _jsCanvasDpr;
+            float domDpr = Downrange_GetCanvasDpr();
+            return domDpr > 0.25f ? Mathf.Clamp(domDpr, 0.5f, 4.0f) : 1.0f;
+        }
+
         private void UpdateScopeCamera(bool forceEmit)
         {
             if (_scopeCam == null || _targets == null || _targets.Length == 0) return;
@@ -2239,13 +2413,21 @@ namespace StackBAGG.Downrange.WebDemo
 
             int sw = Mathf.Max(1, Screen.width);
             int sh = Mathf.Max(1, Screen.height);
-            bool sizeChanged = (sw != _lastScreenW || sh != _lastScreenH);
+            float dpr = GetEffectiveCanvasDpr();
+            bool sizeChanged = (sw != _lastScreenW || sh != _lastScreenH || Mathf.Abs(dpr - _lastScopeDpr) > 0.01f);
             _lastScreenW = sw;
             _lastScreenH = sh;
+            _lastScopeDpr = dpr;
 
-            float marginPx = Mathf.Clamp(Mathf.Min(sw, sh) * 0.028f, 8f, 16f);
-            float boxPx = Mathf.Min(sw * 0.38f, sh * 0.44f);
-            boxPx = Mathf.Clamp(boxPx, 96f, 260f);
+            // Clamp inset box & margin in CSS pixels, then scale to device pixels so DPR 1/2/3 match consistently
+            float cssW = sw / dpr;
+            float cssH = sh / dpr;
+            float marginCss = Mathf.Clamp(Mathf.Min(cssW, cssH) * 0.028f, 8f, 16f);
+            float boxCss = Mathf.Min(cssW * 0.38f, cssH * 0.44f);
+            boxCss = Mathf.Clamp(boxCss, 96f, 260f);
+
+            float marginPx = marginCss * dpr;
+            float boxPx = boxCss * dpr;
 
             float wNorm = boxPx / sw;
             float hNorm = boxPx / sh;
@@ -2284,7 +2466,7 @@ namespace StackBAGG.Downrange.WebDemo
                 loadIndex = _selectedLoad,
                 loadLabel = cur.Label,
                 firearmLabel = cur.FirearmLabel,
-                currentLoadColorHex = PeekLoadColorHex(_selectedLoad),
+                currentLoadColorHex = PeekCurrentSetupColorHex(),
                 dragModel = cur.Ammo.DragModel.ToString(),
                 bc = cur.Ammo.BcImperial,
                 weightGr = cur.Ammo.BulletWeightGr,
