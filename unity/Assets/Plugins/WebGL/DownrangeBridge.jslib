@@ -5,6 +5,19 @@ mergeInto(LibraryManager.library, {
     }
   },
 
+  Downrange_GetCanvasDpr: function () {
+    if (typeof document !== "undefined") {
+      var c = document.getElementById("unity-canvas");
+      if (c && c.clientWidth > 0 && c.width > 0) {
+        return c.width / c.clientWidth;
+      }
+    }
+    if (typeof window !== "undefined" && window.devicePixelRatio > 0) {
+      return window.devicePixelRatio;
+    }
+    return 1.0;
+  },
+
   // Unity 6000.7 CoreModule references JS_SetInterval/JS_ClearInterval unconditionally,
   // while MainLoop.js gates them behind #if JSPI. Provide pure non-JSPI implementations
   // when compiling with -sJSPI=0 -sASYNCIFY=0 for iOS Safari compatibility.
