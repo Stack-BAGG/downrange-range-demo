@@ -751,59 +751,95 @@ namespace StackBAGG.Downrange.WebDemo
 
         private void BuildPresets()
         {
-            // BaseDispersionMoa & AmmoDispersionMoa are 1-axis angular standard deviations (sigma, MOA); avg 5-shot ES ~ 3.06 * sigma_eff
-            AddPreset("9mm Luger 115 gr FMJ", "9mm 115gr", "4.0 in Compact Pistol",
-                new FirearmSpec { BarrelLengthIn = 4.02, TwistRateIn = 9.84, MassKg = 0.67, SightHeightIn = 0.65, BaseDispersionMoa = 0.95 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.12, BulletWeightGr = 115, BulletDiameterIn = 0.355, MuzzleVelocityFps = 1180, MvSdFps = 18, TestBarrelIn = 4.0, VelocityPerInchFps = 35, PowderChargeGr = 4.5, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 0.70 });
+            TextAsset ammoAsset = Resources.Load<TextAsset>("Catalog/starter-loads");
+            TextAsset firearmAsset = Resources.Load<TextAsset>("Catalog/starter-firearms");
+            if (ammoAsset == null || firearmAsset == null)
+            {
+                Debug.LogError("Down Range catalog JSON missing under Resources/Catalog/. Run scripts/sync-catalog.sh.");
+                return;
+            }
 
-            AddPreset("9mm Luger 124 gr FMJ", "9mm 124gr", "4.5 in Duty Pistol",
-                new FirearmSpec { BarrelLengthIn = 4.49, TwistRateIn = 9.84, MassKg = 0.71, SightHeightIn = 0.65, BaseDispersionMoa = 0.85 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.15, BulletWeightGr = 124, BulletDiameterIn = 0.355, MuzzleVelocityFps = 1150, MvSdFps = 16, TestBarrelIn = 4.0, VelocityPerInchFps = 32, PowderChargeGr = 4.3, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 0.65 });
+            AmmoCatalogJson ammoCatalog = JsonUtility.FromJson<AmmoCatalogJson>(ammoAsset.text);
+            FirearmCatalogJson firearmCatalog = JsonUtility.FromJson<FirearmCatalogJson>(firearmAsset.text);
+            if (ammoCatalog?.loads == null || firearmCatalog?.firearms == null)
+            {
+                Debug.LogError("Failed to parse Down Range starter-loads.json or starter-firearms.json.");
+                return;
+            }
 
-            AddPreset(".45 ACP 230 gr FMJ", ".45 230gr", "5.0 in Full-Size Pistol",
-                new FirearmSpec { BarrelLengthIn = 5.0, TwistRateIn = 16.0, MassKg = 1.11, SightHeightIn = 0.7, BaseDispersionMoa = 0.80 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.19, BulletWeightGr = 230, BulletDiameterIn = 0.451, MuzzleVelocityFps = 890, MvSdFps = 14, TestBarrelIn = 5.0, VelocityPerInchFps = 25, PowderChargeGr = 5.0, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 0.60 });
+            var ammoById = new Dictionary<string, AmmoEntryJson>(StringComparer.Ordinal);
+            foreach (AmmoEntryJson entry in ammoCatalog.loads)
+            {
+                if (!string.IsNullOrEmpty(entry.id)) ammoById[entry.id] = entry;
+            }
 
-            AddPreset(".357 Mag 158 gr JSP", ".357 158gr", "4.0 in Service Revolver",
-                new FirearmSpec { BarrelLengthIn = 4.0, TwistRateIn = 18.75, MassKg = 1.13, SightHeightIn = 0.75, BaseDispersionMoa = 0.78 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.20, BulletWeightGr = 158, BulletDiameterIn = 0.357, MuzzleVelocityFps = 1240, MvSdFps = 22, TestBarrelIn = 4.0, VelocityPerInchFps = 55, PowderChargeGr = 13.5, GasVelocityMps = 1280, PelletCount = 1, AmmoDispersionMoa = 0.65 });
+            var firearmById = new Dictionary<string, FirearmEntryJson>(StringComparer.Ordinal);
+            foreach (FirearmEntryJson entry in firearmCatalog.firearms)
+            {
+                if (!string.IsNullOrEmpty(entry.id)) firearmById[entry.id] = entry;
+            }
 
-            AddPreset(".38 Special 130 gr FMJ", ".38 130gr", "4.0 in Service Revolver",
-                new FirearmSpec { BarrelLengthIn = 4.0, TwistRateIn = 18.75, MassKg = 1.13, SightHeightIn = 0.75, BaseDispersionMoa = 0.78 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.17, BulletWeightGr = 130, BulletDiameterIn = 0.357, MuzzleVelocityFps = 890, MvSdFps = 16, TestBarrelIn = 4.0, VelocityPerInchFps = 28, PowderChargeGr = 4.0, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 0.65 });
+            // Pairings reference canonical IDs in downrange-ballistics-core/data/{ammo,firearms}/*.json (single source of truth).
+            AddCatalogPreset(ammoById, firearmById, "9mm-115-fmj",      "pistol-compact-9mm",     "9mm Luger 115 gr FMJ",            "9mm 115gr", "4.0 in Compact Pistol");
+            AddCatalogPreset(ammoById, firearmById, "9mm-124-fmj",      "pistol-fullsize-9mm",    "9mm Luger 124 gr FMJ",            "9mm 124gr", "4.5 in Duty Pistol");
+            AddCatalogPreset(ammoById, firearmById, "45-acp-230-fmj",   "pistol-1911-45",         ".45 ACP 230 gr FMJ",              ".45 230gr", "5.0 in Full-Size Pistol");
+            AddCatalogPreset(ammoById, firearmById, "357-mag-158-jsp",  "revolver-357-4in",       ".357 Mag 158 gr JSP",             ".357 158gr","4.25 in Service Revolver");
+            AddCatalogPreset(ammoById, firearmById, "38-spl-130-fmj",   "revolver-357-4in",       ".38 Special 130 gr FMJ",          ".38 130gr", "4.25 in Service Revolver");
+            AddCatalogPreset(ammoById, firearmById, "22-lr-40-rn",      "rifle-22lr-18in",        ".22 LR 40 gr RN",                 ".22 LR",    "18.5 in Rimfire Rifle");
+            AddCatalogPreset(ammoById, firearmById, "223-rem-55-fmj",   "carbine-223-16in",       ".223 Rem 55 gr FMJ",              ".223 55gr", "16.0 in Carbine");
+            AddCatalogPreset(ammoById, firearmById, "308-win-150-fmj",  "rifle-bolt-308-22in",    ".308 Win 150 gr FMJ",             ".308 150gr","22.0 in Bolt Rifle");
+            AddCatalogPreset(ammoById, firearmById, "65-cm-140-match",  "rifle-bolt-65cm-22in",   "6.5 Creedmoor 140 gr Match",      "6.5 CM",    "22.0 in Precision Bolt");
+            AddCatalogPreset(ammoById, firearmById, "762x39-124-fmj",   "rifle-ak-762x39-16in",   "7.62x39mm 124 gr FMJ",            "7.62x39",   "16.3 in Intermediate Rifle");
+            AddCatalogPreset(ammoById, firearmById, "12ga-00-buck",     "shotgun-pump-12ga-20in", "12 ga 00 Buckshot (8 pellets)",   "00 Buck",   "20.0 in Pump Shotgun");
+            AddCatalogPreset(ammoById, firearmById, "12ga-1oz-slug",    "shotgun-pump-12ga-20in", "12 ga 1 oz Rifled Slug",          "12ga Slug", "20.0 in Pump Shotgun");
+            AddCatalogPreset(ammoById, firearmById, "12ga-75-birdshot", "shotgun-field-12ga-28in","12 ga #7.5 Birdshot (16 sample)", "#7.5 Shot", "28.0 in Field Shotgun", visualPelletCap: 16);
+        }
 
-            AddPreset(".22 LR 40 gr RN", ".22 LR", "18.5 in Rimfire Rifle",
-                new FirearmSpec { BarrelLengthIn = 18.5, TwistRateIn = 16.0, MassKg = 2.27, SightHeightIn = 1.5, BaseDispersionMoa = 0.52 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.13, BulletWeightGr = 40, BulletDiameterIn = 0.223, MuzzleVelocityFps = 1235, MvSdFps = 15, TestBarrelIn = 18.5, VelocityPerInchFps = 15, PowderChargeGr = 1.5, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 0.45 });
+        private void AddCatalogPreset(
+            Dictionary<string, AmmoEntryJson> ammoById,
+            Dictionary<string, FirearmEntryJson> firearmById,
+            string ammoId,
+            string firearmId,
+            string label,
+            string shortLabel,
+            string firearmLabel,
+            int visualPelletCap = 0)
+        {
+            if (!ammoById.TryGetValue(ammoId, out AmmoEntryJson am) || !firearmById.TryGetValue(firearmId, out FirearmEntryJson fw))
+            {
+                Debug.LogError($"Missing catalog entry for ammo='{ammoId}' or firearm='{firearmId}'.");
+                return;
+            }
 
-            AddPreset(".223 Rem 55 gr FMJ", ".223 55gr", "16.0 in Carbine",
-                new FirearmSpec { BarrelLengthIn = 16.0, TwistRateIn = 7.0, MassKg = 3.1, SightHeightIn = 2.6, BaseDispersionMoa = 0.48 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.269, BulletWeightGr = 55, BulletDiameterIn = 0.224, MuzzleVelocityFps = 3240, MvSdFps = 26, TestBarrelIn = 24.0, VelocityPerInchFps = 35, PowderChargeGr = 25.0, GasVelocityMps = 1430, PelletCount = 1, AmmoDispersionMoa = 0.42 });
-
-            AddPreset(".308 Win 150 gr FMJ", ".308 150gr", "22.0 in Bolt Rifle",
-                new FirearmSpec { BarrelLengthIn = 22.0, TwistRateIn = 10.0, MassKg = 2.86, SightHeightIn = 1.75, BaseDispersionMoa = 0.32 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.408, BulletWeightGr = 150, BulletDiameterIn = 0.308, MuzzleVelocityFps = 2820, MvSdFps = 22, TestBarrelIn = 24.0, VelocityPerInchFps = 28, PowderChargeGr = 44.0, GasVelocityMps = 1430, PelletCount = 1, AmmoDispersionMoa = 0.36 });
-
-            AddPreset("6.5 Creedmoor 140 gr Match", "6.5 CM", "22.0 in Precision Bolt",
-                new FirearmSpec { BarrelLengthIn = 22.0, TwistRateIn = 8.0, MassKg = 3.4, SightHeightIn = 1.8, BaseDispersionMoa = 0.22 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.578, BulletWeightGr = 140, BulletDiameterIn = 0.264, MuzzleVelocityFps = 2675, MvSdFps = 12, TestBarrelIn = 24.0, VelocityPerInchFps = 25, PowderChargeGr = 41.5, GasVelocityMps = 1430, PelletCount = 1, AmmoDispersionMoa = 0.16 });
-
-            AddPreset("7.62x39mm 124 gr FMJ", "7.62x39", "16.3 in Intermediate Rifle",
-                new FirearmSpec { BarrelLengthIn = 16.3, TwistRateIn = 9.45, MassKg = 3.45, SightHeightIn = 1.9, BaseDispersionMoa = 0.82 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.298, BulletWeightGr = 124, BulletDiameterIn = 0.311, MuzzleVelocityFps = 2350, MvSdFps = 28, TestBarrelIn = 20.0, VelocityPerInchFps = 25, PowderChargeGr = 25.5, GasVelocityMps = 1400, PelletCount = 1, AmmoDispersionMoa = 0.62 });
-
-            AddPreset("12 ga 00 Buckshot (8 pellets)", "00 Buck", "20.0 in Pump Shotgun",
-                new FirearmSpec { BarrelLengthIn = 20.0, TwistRateIn = 0.0, MassKg = 3.29, SightHeightIn = 0.75, BaseDispersionMoa = 0.90 },
-                new AmmoSpec { DragModel = DragModel.GS, BcImperial = 0.0717401286, BulletWeightGr = 54.7, BulletDiameterIn = 0.33, MuzzleVelocityFps = 1325, MvSdFps = 25, TestBarrelIn = 28.0, VelocityPerInchFps = 10, PowderChargeGr = 28.0, GasVelocityMps = 1220, PelletCount = 8, AmmoDispersionMoa = 0.75, BasePatternMoa = 30.0 });
-
-            AddPreset("12 ga 1 oz Rifled Slug", "12ga Slug", "20.0 in Pump Shotgun",
-                new FirearmSpec { BarrelLengthIn = 20.0, TwistRateIn = 0.0, MassKg = 3.29, SightHeightIn = 0.75, BaseDispersionMoa = 0.90 },
-                new AmmoSpec { DragModel = DragModel.G1, BcImperial = 0.11, BulletWeightGr = 437.5, BulletDiameterIn = 0.729, MuzzleVelocityFps = 1610, MvSdFps = 22, TestBarrelIn = 30.0, VelocityPerInchFps = 15, PowderChargeGr = 34.0, GasVelocityMps = 1220, PelletCount = 1, AmmoDispersionMoa = 1.05 });
-
-            AddPreset("12 ga #7.5 Birdshot (16 sample)", "#7.5 Shot", "28.0 in Field Shotgun",
-                new FirearmSpec { BarrelLengthIn = 28.0, TwistRateIn = 0.0, MassKg = 3.4, SightHeightIn = 0.55, BaseDispersionMoa = 0.90 },
-                new AmmoSpec { DragModel = DragModel.GS, BcImperial = 0.0197863079, BulletWeightGr = 1.25, BulletDiameterIn = 0.095, MuzzleVelocityFps = 1145, MvSdFps = 20, TestBarrelIn = 28.0, VelocityPerInchFps = 8, PowderChargeGr = 18.0, GasVelocityMps = 1220, PelletCount = 350, AmmoDispersionMoa = 0.75, BasePatternMoa = 42.0 },
-                visualPelletCap: 16);
+            AddPreset(
+                label,
+                shortLabel,
+                firearmLabel,
+                new FirearmSpec
+                {
+                    BarrelLengthIn = fw.barrel_length_in,
+                    TwistRateIn = fw.twist_rate_in,
+                    MassKg = fw.mass_kg,
+                    SightHeightIn = fw.sight_height_in,
+                    BaseDispersionMoa = fw.base_dispersion_moa
+                },
+                new AmmoSpec
+                {
+                    DragModel = CatalogParsing.ParseDragModel(am.drag_model),
+                    BcImperial = am.bc_imperial,
+                    BulletWeightGr = am.bullet_weight_gr,
+                    BulletDiameterIn = am.bullet_diameter_in,
+                    MuzzleVelocityFps = am.muzzle_velocity_fps,
+                    MvSdFps = am.mv_sd_fps,
+                    TestBarrelIn = am.test_barrel_in,
+                    VelocityPerInchFps = am.velocity_per_inch_fps,
+                    PowderChargeGr = am.powder_charge_gr,
+                    GasVelocityMps = am.gas_velocity_mps,
+                    PelletCount = am.pellet_count,
+                    AmmoDispersionMoa = am.ammo_dispersion_moa,
+                    BasePatternMoa = am.base_pattern_moa
+                },
+                visualPelletCap);
         }
 
         private void AddPreset(string label, string shortLabel, string firearmLabel, FirearmSpec fw, AmmoSpec am, int visualPelletCap = 0)

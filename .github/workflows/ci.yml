@@ -62,5 +62,12 @@ jobs:
                   assert sz <= max_bytes, f"{p} exceeds 25 MiB limit ({sz})"
                   total += sz
 
-          print(f"Validated public/ ({total / 1048576:.2f} MB total, all files <= 25 MiB, CSP clean).")
+          # Verify synced single-source JSON catalog under unity/Assets/Resources/Catalog
+          cat_dir = Path("unity/Assets/Resources/Catalog")
+          ammo_cat = json.loads((cat_dir / "starter-loads.json").read_text())
+          fw_cat = json.loads((cat_dir / "starter-firearms.json").read_text())
+          assert len(ammo_cat["loads"]) == 13, "Expected 13 synced starter loads"
+          assert len(fw_cat["firearms"]) >= 12, "Expected >= 12 synced starter firearms"
+
+          print(f"Validated public/ ({total / 1048576:.2f} MB total, all files <= 25 MiB, CSP clean, synced catalog OK).")
           '
